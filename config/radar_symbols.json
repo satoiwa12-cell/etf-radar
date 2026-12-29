@@ -1,12 +1,12 @@
 {
   "schema_version": "1.0.0",
   "defaults": {
+    "enabled": true,
+    "priority": 50,
     "role": "sector_cycle",
     "leverage_type": "spot_1x",
-    "nav_gap_threshold_pct": 1.0,
-    "enabled": true,
     "group": "core_etf",
-    "priority": 50
+    "nav_gap_threshold_pct": 1
   },
   "symbols": [
     {
@@ -15,10 +15,10 @@
       "name": "日経平均高配当株50指数連動型等",
       "role": "defensive",
       "leverage_type": "spot_1x",
-      "nav_gap_threshold_pct": 1.0,
-      "enabled": true,
       "group": "core_etf",
-      "priority": 10
+      "nav_gap_threshold_pct": 1,
+      "priority": 10,
+      "enabled": true
     },
     {
       "ticker": "2644",
@@ -26,10 +26,10 @@
       "name": "Global X 日本株式 高配当 ETF",
       "role": "defensive",
       "leverage_type": "spot_1x",
-      "nav_gap_threshold_pct": 1.0,
-      "enabled": true,
       "group": "core_etf",
-      "priority": 20
+      "nav_gap_threshold_pct": 1,
+      "priority": 20,
+      "enabled": true
     },
     {
       "ticker": "1540",
@@ -37,10 +37,10 @@
       "name": "純金上場信託",
       "role": "hedge_commodity",
       "leverage_type": "spot_1x",
-      "nav_gap_threshold_pct": 1.0,
-      "enabled": true,
       "group": "hedge_macro",
-      "priority": 30
+      "nav_gap_threshold_pct": 1,
+      "priority": 30,
+      "enabled": true
     },
     {
       "ticker": "1357",
@@ -48,10 +48,10 @@
       "name": "日経ダブルインバース",
       "role": "index_bear",
       "leverage_type": "inverse_2x",
-      "nav_gap_threshold_pct": 1.0,
-      "enabled": true,
       "group": "leverage_hedge",
-      "priority": 40
+      "nav_gap_threshold_pct": 1,
+      "priority": 40,
+      "enabled": true
     },
     {
       "ticker": "1615",
@@ -59,10 +59,10 @@
       "name": "TOPIX電機・精密系ETF相当枠",
       "role": "sector_cycle",
       "leverage_type": "spot_1x",
-      "nav_gap_threshold_pct": 1.0,
-      "enabled": true,
       "group": "sector_watch",
-      "priority": 50
+      "nav_gap_threshold_pct": 1,
+      "priority": 50,
+      "enabled": true
     },
     {
       "ticker": "2243",
@@ -70,10 +70,10 @@
       "name": "Global X 日経225 カバード・コール",
       "role": "defensive",
       "leverage_type": "spot_1x",
-      "nav_gap_threshold_pct": 1.0,
-      "enabled": true,
       "group": "core_etf",
-      "priority": 60
+      "nav_gap_threshold_pct": 1,
+      "priority": 60,
+      "enabled": true
     },
     {
       "ticker": "1570",
@@ -81,10 +81,10 @@
       "name": "日経平均レバレッジ",
       "role": "index_bull",
       "leverage_type": "leveraged_2x",
-      "nav_gap_threshold_pct": 1.0,
-      "enabled": true,
       "group": "leverage_hedge",
-      "priority": 70
+      "nav_gap_threshold_pct": 1,
+      "priority": 70,
+      "enabled": true
     },
     {
       "ticker": "1489",
@@ -92,10 +92,10 @@
       "name": "NEXT FUNDS 日経平均高配当株50",
       "role": "defensive",
       "leverage_type": "spot_1x",
-      "nav_gap_threshold_pct": 1.0,
-      "enabled": true,
       "group": "core_etf",
-      "priority": 80
+      "nav_gap_threshold_pct": 1,
+      "priority": 80,
+      "enabled": true
     },
     {
       "ticker": "1343",
@@ -103,11 +103,21 @@
       "name": "NEXT FUNDS 東証REIT指数",
       "role": "real_estate",
       "leverage_type": "spot_1x",
-      "nav_gap_threshold_pct": 1.0,
-      "enabled": true,
       "group": "real_estate",
-      "priority": 90
+      "nav_gap_threshold_pct": 1,
+      "priority": 90,
+      "enabled": true
+    },
+    {
+      "ticker": "1306",
+      "yf": "1306.T",
+      "name": "NEXT FUNDS TOPIX連動型上場投信",
+      "role": "index_bull",
+      "leverage_type": "spot_1x",
+      "group": "core_etf",
+      "nav_gap_threshold_pct": 0.8,
+      "priority": 100,
+      "enabled": true
     }
   ]
 }
-
