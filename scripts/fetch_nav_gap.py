@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import csv
+import datetime as dt
 import io
 import json
 import re
@@ -44,13 +45,23 @@ def _to_float(val: Any) -> float | None:
         return None
 
 
+def _parse_iso_date(raw: Any) -> dt.date | None:
+    if not raw:
+        return None
+    s = str(raw).strip()[:10]
+    try:
+        return dt.date.fromisoformat(s)
+    except ValueError:
+        return None
+
+
 def _http_get_text(url: str) -> str:
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=TIMEOUT_SEC) as resp:
         if resp.status != 200:
             raise RuntimeError(f"HTTP {resp.status}")
         raw = resp.read()
-    for enc in ("utf-8-sig", "utf-8", "cp932"):
+    for enc in ("cp932", "utf-8-sig", "utf-8"):
         try:
             return raw.decode(enc)
         except UnicodeDecodeError:
@@ -102,6 +113,124 @@ def _parse_nav_from_source(source_cfg: dict[str, Any]) -> tuple[float | None, st
     return (nav * scale if nav is not None else None), None, diag
 
 
+def resolve_nav_from_snapshot(
+    symbol_cfg: dict[str, Any],
+    market_close: float | None,
+    as_of_date: str,
+    snapshot_entry: dict[str, Any] | None,
+    prev_row: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Evaluate NAV snapshot against market_close and as_of_date with stale_nav awareness."""
+    prev_nav = _to_float((prev_row or {}).get("nav_value"))
+    prev_as_of = (prev_row or {}).get("nav_as_of")
+    prev_gap = _to_float((prev_row or {}).get("nav_gap_pct"))
+
+    source_cfg = symbol_cfg.get("nav_source") if isinstance(symbol_cfg.get("nav_source"), dict) else {}
+    allow_prev = bool(source_cfg.get("allow_prev_fallback", True))
+    max_abs_gap = _to_float(source_cfg.get("max_abs_gap_pct"))
+    if max_abs_gap is None or max_abs_gap <= 0:
+        max_abs_gap = DEFAULT_MAX_ABS_GAP_PCT
+
+    snap_nav = _to_float((snapshot_entry or {}).get("nav_value"))
+    snap_as_of = (snapshot_entry or {}).get("as_of")
+    max_age_days = int(_to_float((snapshot_entry or {}).get("max_age_days")) or 3)
+
+    if snap_nav is None or snap_nav <= 0:
+        if allow_prev and prev_gap is not None:
+            return {
+                "nav_value": prev_nav,
+                "nav_as_of": prev_as_of,
+                "nav_gap_pct": prev_gap,
+                "nav_source_status": "fallback_prev",
+                "nav_stale_days": None,
+            }
+        return {
+            "nav_value": None,
+            "nav_as_of": None,
+            "nav_gap_pct": None,
+            "nav_source_status": "missing",
+            "nav_stale_days": None,
+        }
+
+    ref_d = _parse_iso_date(as_of_date)
+    nav_d = _parse_iso_date(snap_as_of)
+    age_days = (ref_d - nav_d).days if (ref_d and nav_d) else None
+    is_older_than_ref = age_days is not None and age_days > 0
+    is_expired = age_days is not None and age_days > max_age_days
+
+    if market_close is None or market_close <= 0:
+        return {
+            "nav_value": round(snap_nav, 4),
+            "nav_as_of": snap_as_of,
+            "nav_gap_pct": prev_gap if allow_prev else None,
+            "nav_source_status": "stale_nav" if is_older_than_ref else "nav_only_no_close",
+            "nav_stale_days": age_days,
+        }
+
+    ratio = market_close / snap_nav
+    if not (0.5 <= ratio <= 2.0):
+        err = f"scale mismatch (close={market_close}, nav={snap_nav:.4f}, ratio={ratio:.4f})"
+        if allow_prev and prev_gap is not None:
+            return {
+                "nav_value": prev_nav,
+                "nav_as_of": prev_as_of,
+                "nav_gap_pct": prev_gap,
+                "nav_source_status": "fallback_prev",
+                "nav_stale_days": age_days,
+                "nav_error": err,
+            }
+        return {
+            "nav_value": None,
+            "nav_as_of": snap_as_of,
+            "nav_gap_pct": None,
+            "nav_source_status": "error",
+            "nav_stale_days": age_days,
+            "nav_error": err,
+        }
+
+    gap_pct = round((market_close - snap_nav) / snap_nav * 100.0, 2)
+    if abs(gap_pct) > max_abs_gap:
+        err = f"gap exceeds cap ({gap_pct:.2f}% > {max_abs_gap}%)"
+        if allow_prev and prev_gap is not None:
+            return {
+                "nav_value": prev_nav,
+                "nav_as_of": prev_as_of,
+                "nav_gap_pct": prev_gap,
+                "nav_source_status": "fallback_prev",
+                "nav_stale_days": age_days,
+                "nav_error": err,
+            }
+        return {
+            "nav_value": None,
+            "nav_as_of": snap_as_of,
+            "nav_gap_pct": None,
+            "nav_source_status": "error",
+            "nav_stale_days": age_days,
+            "nav_error": err,
+        }
+
+    if is_older_than_ref:
+        use_gap = prev_gap if (is_expired and allow_prev and prev_gap is not None) else gap_pct
+        out: dict[str, Any] = {
+            "nav_value": round(snap_nav, 4),
+            "nav_as_of": snap_as_of,
+            "nav_gap_pct": use_gap,
+            "nav_source_status": "stale_nav",
+            "nav_stale_days": age_days,
+        }
+        if is_expired:
+            out["nav_error"] = f"NAV snapshot older than max_age_days ({age_days}d > {max_age_days}d)"
+        return out
+
+    return {
+        "nav_value": round(snap_nav, 4),
+        "nav_as_of": snap_as_of,
+        "nav_gap_pct": gap_pct,
+        "nav_source_status": "ok",
+        "nav_stale_days": 0 if age_days == 0 else age_days,
+    }
+
+
 def resolve_nav_gap(
     symbol_cfg: dict[str, Any],
     market_close: float | None,
@@ -134,6 +263,7 @@ def resolve_nav_gap(
                     "nav_as_of": nav_as_of,
                     "nav_gap_pct": prev_gap if allow_prev else None,
                     "nav_source_status": "nav_only_no_close",
+                    "nav_stale_days": None,
                 }
             ratio = market_close / nav_val
             if not (0.5 <= ratio <= 2.0):
@@ -152,6 +282,7 @@ def resolve_nav_gap(
                 "nav_as_of": nav_as_of,
                 "nav_gap_pct": round(gap_pct, 2),
                 "nav_source_status": "ok",
+                "nav_stale_days": None,
             }
         except (urllib.error.URLError, TimeoutError, ValueError, KeyError, json.JSONDecodeError, RuntimeError) as err:
             if allow_prev and prev_gap is not None:
@@ -160,6 +291,7 @@ def resolve_nav_gap(
                     "nav_as_of": prev_as_of,
                     "nav_gap_pct": prev_gap,
                     "nav_source_status": "fallback_prev",
+                    "nav_stale_days": None,
                     "nav_error": str(err),
                 }
             return {
@@ -167,6 +299,7 @@ def resolve_nav_gap(
                 "nav_as_of": None,
                 "nav_gap_pct": None,
                 "nav_source_status": "error",
+                "nav_stale_days": None,
                 "nav_error": str(err),
             }
 
@@ -176,6 +309,7 @@ def resolve_nav_gap(
             "nav_as_of": prev_as_of,
             "nav_gap_pct": prev_gap,
             "nav_source_status": "fallback_prev",
+            "nav_stale_days": None,
         }
 
     return {
@@ -183,4 +317,5 @@ def resolve_nav_gap(
         "nav_as_of": None,
         "nav_gap_pct": None,
         "nav_source_status": "missing",
+        "nav_stale_days": None,
     }
