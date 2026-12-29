@@ -23,7 +23,7 @@
     window.addEventListener("unhandledrejection", (e) => showBootError("unhandledrejection", e.reason));
 
     // =========================================================================
-    // 1. RadarCoreMod (validation, calendar join, deterministic A/B/C scoring)
+    // 1. RadarCoreMod
     // =========================================================================
     const RadarCoreMod = (() => {
       const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -373,6 +373,8 @@
           }
           if (w.source_status === "fallback_prev") {
             reasons.push("取得失敗のため前回データ温存");
+          } else if (w.source_status === "pending_sync") {
+            reasons.push("新規追加（次回Actions反映待ち）");
           }
           if (navMissing) {
             counts.nav_missing += 1;
@@ -495,7 +497,7 @@
     })();
 
     // =========================================================================
-    // 2. RadarIOMod (JSON backup / import / calendar state parse)
+    // 2. RadarIOMod
     // =========================================================================
     const RadarIOMod = (() => {
       function exportRadarJson(state, options = {}) {
@@ -547,11 +549,42 @@
         return { ok: true, calendarState: RadarCoreMod.deepClone(calState) };
       }
 
-      return { exportRadarJson, importRadarJson, parseCalendarJson };
+      function buildRadarSymbolsConfig(watchlist) {
+        const rows = (watchlist || []).map((w, idx) => {
+          const ticker = String(w.ticker || "").trim();
+          return {
+            ticker,
+            yf: String(w.yf || `${ticker}.T`).trim(),
+            name: w.name || ticker,
+            role: RadarCoreMod.ROLES.includes(w.role) ? w.role : "sector_cycle",
+            leverage_type: RadarCoreMod.LEVERAGE_TYPES.includes(w.leverage_type) ? w.leverage_type : "spot_1x",
+            group: w.group || "core_etf",
+            nav_gap_threshold_pct: Number.isFinite(Number(w.nav_gap_threshold_pct))
+              ? Number(w.nav_gap_threshold_pct)
+              : 1.0,
+            priority: Number.isFinite(Number(w.priority)) ? Number(w.priority) : (idx + 1) * 10,
+            enabled: !w.disabled,
+          };
+        });
+        return {
+          schema_version: "1.0.0",
+          defaults: {
+            enabled: true,
+            priority: 50,
+            role: "sector_cycle",
+            leverage_type: "spot_1x",
+            group: "core_etf",
+            nav_gap_threshold_pct: 1.0,
+          },
+          symbols: rows,
+        };
+      }
+
+      return { exportRadarJson, importRadarJson, parseCalendarJson, buildRadarSymbolsConfig };
     })();
 
     // =========================================================================
-    // 3. RadarStorageMod (localStorage, snapshots, rollback, gas url, regime cap)
+    // 3. RadarStorageMod
     // =========================================================================
     const RadarStorageMod = (() => {
       const STORAGE_KEYS = Object.freeze({
@@ -560,6 +593,7 @@
         CALENDAR: "calendar_radar.calendar_ref.v1",
         GAS_URL: "calendar_radar.gas_url.v1",
         REGIME_CAP: "calendar_radar.regime_cap.v1",
+        SESSION_PAT: "calendar_radar.github_pat.session",
       });
       const MAX_SNAPSHOTS = 10;
 
@@ -584,6 +618,7 @@
 
       function createRadarStorage(options = {}) {
         const storage = options.storage || globalThis.localStorage;
+        const sessionStorageRef = options.sessionStorage || globalThis.sessionStorage;
         const maxSnapshots = Math.max(1, Number(options.maxSnapshots) || MAX_SNAPSHOTS);
         const validateFn = options.validateState || RadarCoreMod.validateRadarState;
 
@@ -684,6 +719,32 @@
           storage.setItem(STORAGE_KEYS.REGIME_CAP, enabled ? "true" : "false");
         }
 
+        function loadSessionPat() {
+          try {
+            return sessionStorageRef?.getItem(STORAGE_KEYS.SESSION_PAT) || "";
+          } catch {
+            return "";
+          }
+        }
+
+        function saveSessionPat(pat) {
+          try {
+            const trimmed = String(pat || "").trim();
+            if (!trimmed) sessionStorageRef?.removeItem(STORAGE_KEYS.SESSION_PAT);
+            else sessionStorageRef?.setItem(STORAGE_KEYS.SESSION_PAT, trimmed);
+          } catch {
+            // ignore
+          }
+        }
+
+        function clearSessionPat() {
+          try {
+            sessionStorageRef?.removeItem(STORAGE_KEYS.SESSION_PAT);
+          } catch {
+            // ignore
+          }
+        }
+
         return {
           maxSnapshots,
           loadState,
@@ -699,6 +760,9 @@
           saveGasUrl,
           loadRegimeCap,
           saveRegimeCap,
+          loadSessionPat,
+          saveSessionPat,
+          clearSessionPat,
         };
       }
 
@@ -706,7 +770,7 @@
     })();
 
     // =========================================================================
-    // 4. RadarUIMod (A/B/C radar, external glossary tab, manual edit, GAS)
+    // 4. RadarUIMod
     // =========================================================================
     const RadarUIMod = (() => {
       const FALLBACK_GLOSSARY_SECTIONS = Object.freeze([
@@ -722,12 +786,26 @@
         },
       ]);
 
+      const FALLBACK_CATALOG_SYMBOLS = Object.freeze([
+        { ticker: "1306", yf: "1306.T", name: "NEXT FUNDS TOPIX連動型上場投信", role: "index_bull", leverage_type: "spot_1x", group: "core_etf", nav_gap_threshold_pct: 0.8, heatmap_tags: ["TOPIX"], priority: 100 },
+        { ticker: "1489", yf: "1489.T", name: "NEXT FUNDS 日経平均高配当株50", role: "defensive", leverage_type: "spot_1x", group: "core_etf", nav_gap_threshold_pct: 1.0, heatmap_tags: ["JP_HIGH_DIV"], priority: 80 },
+        { ticker: "1540", yf: "1540.T", name: "純金上場信託", role: "hedge_commodity", leverage_type: "spot_1x", group: "hedge_macro", nav_gap_threshold_pct: 1.2, heatmap_tags: ["GOLD"], priority: 30 },
+        { ticker: "1615", yf: "1615.T", name: "TOPIX電機・精密系ETF相当枠", role: "sector_cycle", leverage_type: "spot_1x", group: "sector_watch", nav_gap_threshold_pct: 1.0, heatmap_tags: ["TOPIX17"], priority: 50 },
+      ]);
+
       function esc(v) {
         return String(v ?? "")
           .replaceAll("&", "&amp;")
           .replaceAll("<", "&lt;")
           .replaceAll(">", "&gt;")
           .replaceAll('"', "&quot;");
+      }
+
+      function encodeUtf8Base64(text) {
+        const bytes = new TextEncoder().encode(text);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin);
       }
 
       function inferLeverageType(item, prevItem) {
@@ -745,8 +823,11 @@
 
       function mergeImportedWatchlist(prevWatchlist, incomingWatchlist) {
         const prevByTicker = new Map((prevWatchlist || []).map((w) => [String(w.ticker || "").trim(), w]));
-        return (incomingWatchlist || []).map((inc) => {
+        const incomingByTicker = new Map();
+
+        for (const inc of incomingWatchlist || []) {
           const ticker = String(inc.ticker || inc.code || "").trim();
+          if (!ticker) continue;
           const prev = prevByTicker.get(ticker) || {};
           const incomingNav = inc.nav_gap_pct;
           const mergedNav = (incomingNav === null || incomingNav === undefined || incomingNav === "")
@@ -756,31 +837,56 @@
           const mergedFlags = incomingFlags.length > 0 ? incomingFlags : (Array.isArray(prev.flow_flags) ? prev.flow_flags : []);
           const mergedThreshold = inc.nav_gap_threshold_pct ?? prev.nav_gap_threshold_pct ?? 1.0;
 
-          return {
+          incomingByTicker.set(ticker, {
             ...prev,
             ...inc,
             ticker,
+            disabled: Boolean(prev.disabled),
             role: inc.role || prev.role || "sector_cycle",
             leverage_type: inferLeverageType(inc, prev),
             nav_gap_pct: mergedNav,
             nav_gap_threshold_pct: mergedThreshold,
             flow_flags: mergedFlags,
-          };
-        });
+          });
+        }
+
+        for (const prev of prevWatchlist || []) {
+          const ticker = String(prev.ticker || "").trim();
+          if (ticker && !incomingByTicker.has(ticker)) {
+            incomingByTicker.set(ticker, { ...prev, source_status: prev.source_status || "pending_sync" });
+          }
+        }
+
+        return Array.from(incomingByTicker.values());
       }
 
       function createRadarUI(container, deps) {
-        const { storage, initialRadarState, initialCalendarState, initialGlossarySections, bootSourceInfo } = deps;
+        const { storage, initialRadarState, initialCalendarState, initialGlossarySections, initialCatalogSymbols, bootSourceInfo } = deps;
         let radarState = RadarCoreMod.deepClone(initialRadarState);
         let calendarState = RadarCoreMod.deepClone(initialCalendarState);
         let glossarySections = Array.isArray(initialGlossarySections) && initialGlossarySections.length
           ? RadarCoreMod.deepClone(initialGlossarySections)
           : RadarCoreMod.deepClone(FALLBACK_GLOSSARY_SECTIONS);
+        const catalogSymbols = Array.isArray(initialCatalogSymbols) && initialCatalogSymbols.length
+          ? RadarCoreMod.deepClone(initialCatalogSymbols)
+          : RadarCoreMod.deepClone(FALLBACK_CATALOG_SYMBOLS);
+
         let gasUrl = typeof storage.loadGasUrl === "function" ? storage.loadGasUrl() : "";
-        let regimeCapEnabled = typeof storage.loadRegimeCap === "function" ? storage.loadRegimeCap(true) : true;
+        let sessionPat = typeof storage.loadSessionPat === "function" ? storage.loadSessionPat() : "";
+        let ghRepo = "satoiwa12-cell/etf-radar";
+        let ghBranch = "main";
         let activeTab = "radar";
         let glossaryQuery = "";
+        let catalogQuery = "";
+        let showDisabledRows = false;
+        let customTicker = "";
+        let customName = "";
+        let customRole = "sector_cycle";
+        let customLev = "spot_1x";
+        let customGroup = "sector_watch";
         let isFetchingGas = false;
+        let isCommittingGh = false;
+        let regimeCapEnabled = typeof storage.loadRegimeCap === "function" ? storage.loadRegimeCap(true) : true;
         let filterStance = "ALL";
         let asOfDate = radarState.meta?.as_of_date || "2026-12-29";
         let includeExpired = false;
@@ -804,6 +910,103 @@
           if (res.warnings.length && !banner) setBanner("warn", res.warnings.join(" / "));
         }
 
+        function addOrEnableTicker(spec) {
+          const ticker = String(spec.ticker || "").trim().toUpperCase();
+          if (!ticker) {
+            setBanner("err", "銘柄コードを入力してください");
+            return;
+          }
+          storage.saveSnapshot(radarState, "pre_add", `add ${ticker}`);
+          const existing = radarState.watchlist.find((w) => String(w.ticker).toUpperCase() === ticker);
+          if (existing) {
+            existing.disabled = false;
+            existing.name = spec.name || existing.name || ticker;
+            existing.yf = spec.yf || existing.yf || `${ticker}.T`;
+            existing.role = spec.role || existing.role || "sector_cycle";
+            existing.leverage_type = spec.leverage_type || existing.leverage_type || "spot_1x";
+            existing.group = spec.group || existing.group || "sector_watch";
+            storage.saveState(radarState);
+            setBanner("ok", `${ticker} を有効化しました（正本反映はパッチ出力またはPATコミットで実行）`);
+            return;
+          }
+          radarState.watchlist.push({
+            ticker,
+            yf: spec.yf || `${ticker}.T`,
+            name: spec.name || ticker,
+            role: RadarCoreMod.ROLES.includes(spec.role) ? spec.role : "sector_cycle",
+            leverage_type: RadarCoreMod.LEVERAGE_TYPES.includes(spec.leverage_type) ? spec.leverage_type : "spot_1x",
+            group: spec.group || "sector_watch",
+            priority: Number(spec.priority || (radarState.watchlist.length + 1) * 10),
+            observed_at: asOfDate,
+            atr_recent: null,
+            atr_20d: null,
+            atr_ratio: null,
+            nav_gap_pct: null,
+            nav_gap_threshold_pct: Number(spec.nav_gap_threshold_pct ?? 1.0),
+            flow_flags: [],
+            source_status: "pending_sync",
+            disabled: false,
+          });
+          storage.saveState(radarState);
+          setBanner("ok", `${ticker} を追加しました（次回ActionsでATR自動取得。正本反映はPATコミット推奨）`);
+        }
+
+        function setTickerDisabled(ticker, disabled) {
+          storage.saveSnapshot(radarState, disabled ? "pre_disable" : "pre_enable", ticker);
+          const w = radarState.watchlist.find((x) => x.ticker === ticker);
+          if (!w) return;
+          w.disabled = Boolean(disabled);
+          storage.saveState(radarState);
+          setBanner("ok", `${ticker} を${disabled ? "無効化（論理削除）" : "再有効化"}しました`);
+        }
+
+        async function commitSymbolsConfigToGitHub() {
+          const pat = String(sessionPat || "").trim();
+          const repo = String(ghRepo || "").trim();
+          const branch = String(ghBranch || "main").trim() || "main";
+          if (!pat || !repo.includes("/")) {
+            setBanner("err", "セッションPATとリポジトリ（owner/repo）を入力してください");
+            render();
+            return;
+          }
+          const configObj = RadarIOMod.buildRadarSymbolsConfig(radarState.watchlist);
+          const contentText = JSON.stringify(configObj, null, 2) + "\n";
+          const apiBase = `https://api.github.com/repos/${repo}/contents/config/radar_symbols.json`;
+
+          isCommittingGh = true;
+          setBanner("info", "config/radar_symbols.json のSHA取得・コミット中...");
+          render();
+
+          try {
+            const headers = {
+              Authorization: `Bearer ${pat}`,
+              Accept: "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+            };
+            const getResp = await fetch(`${apiBase}?ref=${encodeURIComponent(branch)}`, { headers, cache: "no-store" });
+            if (!getResp.ok) throw new Error(`GET sha failed: HTTP ${getResp.status}`);
+            const getJson = await getResp.json();
+
+            const putResp = await fetch(apiBase, {
+              method: "PUT",
+              headers: { ...headers, "Content-Type": "application/json" },
+              body: JSON.stringify({
+                message: "chore(radar): update config/radar_symbols.json from UI",
+                content: encodeUtf8Base64(contentText),
+                sha: getJson.sha,
+                branch,
+              }),
+            });
+            if (!putResp.ok) throw new Error(`PUT commit failed: HTTP ${putResp.status}`);
+            setBanner("ok", `config/radar_symbols.json を ${branch} へコミットしました（${configObj.symbols.length}件）`);
+          } catch (err) {
+            setBanner("err", `GitHubコミット失敗: ${err?.message || String(err)}`);
+          } finally {
+            isCommittingGh = false;
+            render();
+          }
+        }
+
         async function fetchFromGas(forceRefresh = false, isAutoFallback = false) {
           const baseUrl = String(gasUrl || "").trim();
           if (!baseUrl) {
@@ -813,11 +1016,7 @@
             }
             return false;
           }
-          if (!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec(?:\?.*)?$/i.test(baseUrl) && !isAutoFallback) {
-            setBanner("warn", "GAS /exec URL形式を確認してください（想定外URLでも試行します）");
-          }
           if (typeof storage.saveGasUrl === "function") storage.saveGasUrl(baseUrl);
-
           const sep = baseUrl.includes("?") ? "&" : "?";
           const targetUrl = forceRefresh ? `${baseUrl}${sep}refresh=1` : baseUrl;
 
@@ -829,20 +1028,13 @@
 
           const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
           const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
-
           try {
-            const resp = await fetch(targetUrl, {
-              method: "GET",
-              cache: "no-store",
-              signal: controller?.signal,
-            });
+            const resp = await fetch(targetUrl, { method: "GET", cache: "no-store", signal: controller?.signal });
             if (!resp.ok) throw new Error(`GAS HTTP ${resp.status}`);
             const rawText = await resp.text();
             transferJson = rawText;
-
             const imp = RadarIOMod.importRadarJson(rawText);
             if (!imp.ok) throw new Error(imp.error);
-
             storage.saveSnapshot(radarState, "pre_import", forceRefresh ? "GAS fetch (refresh=1)" : "GAS fetch");
             const mergedState = RadarCoreMod.deepClone(imp.state);
             mergedState.watchlist = mergeImportedWatchlist(radarState.watchlist, mergedState.watchlist);
@@ -853,9 +1045,7 @@
             setBanner("ok", `${isAutoFallback ? "GAS自動フォールバック完了" : "GAS取得・反映完了"}（基準日: ${asOfDate} / ${radarState.watchlist.length}銘柄）`);
             return true;
           } catch (err) {
-            if (!isAutoFallback) {
-              setBanner("err", `GAS取得失敗: ${err?.message || String(err)}`);
-            }
+            if (!isAutoFallback) setBanner("err", `GAS取得失敗: ${err?.message || String(err)}`);
             return false;
           } finally {
             if (timer) clearTimeout(timer);
@@ -864,51 +1054,63 @@
           }
         }
 
-        function renderGlossaryView() {
-          const q = glossaryQuery.trim().toLowerCase();
-          const sectionsHtml = glossarySections.map((sec) => {
-            const matched = !q
-              ? (sec.items || [])
-              : (sec.items || []).filter((it) =>
-                  [sec.title, it.term, it.lead, it.body, it.tip || ""]
-                    .join(" ")
-                    .toLowerCase()
-                    .includes(q)
-                );
-            if (!matched.length) return "";
-            return `
-              <div class="rd-card" id="gloss-${esc(sec.id)}">
-                <div class="rd-title">${esc(sec.title)}</div>
-                <div class="rd-sub" style="margin-bottom:10px;">${esc(sec.summary || "")}</div>
-                ${matched.map((it) => `
-                  <div class="rd-gloss-card">
-                    <div class="rd-gloss-term">
-                      ${it.badge ? `<span class="rd-badge rd-${esc(it.badge)}">${esc(it.badge)}</span>` : ""}
-                      <span>${esc(it.term)}</span>
-                    </div>
-                    <div class="rd-gloss-lead">${esc(it.lead || "")}</div>
-                    <div class="rd-gloss-body">${esc(it.body || "")}</div>
-                    ${it.tip ? `<div class="rd-gloss-tip">見方のコツ：${esc(it.tip)}</div>` : ""}
-                  </div>
-                `).join("")}
-              </div>
-            `;
-          }).join("");
+        function renderCatalogPanel() {
+          const activeTickers = new Set(radarState.watchlist.filter((w) => !w.disabled).map((w) => w.ticker));
+          const q = catalogQuery.trim().toLowerCase();
+          const hits = catalogSymbols.filter((s) => {
+            if (!q) return true;
+            return [s.ticker, s.name, s.role, s.group, ...(s.heatmap_tags || [])]
+              .join(" ")
+              .toLowerCase()
+              .includes(q);
+          }).slice(0, 12);
+
+          const disabledList = radarState.watchlist.filter((w) => w.disabled);
 
           return `
             <div class="rd-card">
-              <div class="rd-title">レーダー用語集</div>
-              <div class="rd-row" style="margin-top:10px;">
-                <input type="search" id="rd-gloss-q" value="${esc(glossaryQuery)}" placeholder="用語・指標で検索" style="flex:1 1 260px;" />
-                ${glossaryQuery ? `<button type="button" class="rd-btn" id="rd-gloss-clear">クリア</button>` : ""}
+              <div class="rd-title">銘柄検索・追加・正本反映（カタログ連携）</div>
+              <div class="rd-row">
+                <input type="search" id="rd-cat-q" value="${esc(catalogQuery)}" placeholder="コード・名称・ヒートマップタグで検索（例: 1306, TOPIX17, GOLD）" style="flex:1 1 280px;" />
+                ${catalogQuery ? `<button type="button" class="rd-btn" id="rd-cat-clear">クリア</button>` : ""}
+                <label class="rd-sub"><input type="checkbox" id="rd-show-disabled" ${showDisabledRows ? "checked" : ""} /> 無効化済み表示 (${disabledList.length})</label>
               </div>
+              <div class="rd-row" style="margin-top:8px;">
+                ${hits.map((s) => {
+                  const added = activeTickers.has(s.ticker);
+                  return `<button type="button" class="rd-btn ${added ? "" : "rd-btn-pri"}" data-cat-add="${esc(s.ticker)}">${added ? "登録済" : "+ 追加"} ${esc(s.ticker)} ${esc(s.name.slice(0, 16))}</button>`;
+                }).join("")}
+              </div>
+              <div class="rd-row" style="margin-top:10px;">
+                <input type="text" id="rd-add-ticker" value="${esc(customTicker)}" placeholder="コード (例: 1618)" style="width:110px;" />
+                <input type="text" id="rd-add-name" value="${esc(customName)}" placeholder="銘柄名（任意）" style="flex:1 1 180px;" />
+                <select id="rd-add-role">
+                  ${RadarCoreMod.ROLES.map((r) => `<option value="${r}" ${customRole === r ? "selected" : ""}>${r}</option>`).join("")}
+                </select>
+                <select id="rd-add-lev">
+                  ${RadarCoreMod.LEVERAGE_TYPES.map((l) => `<option value="${l}" ${customLev === l ? "selected" : ""}>${l}</option>`).join("")}
+                </select>
+                <input type="text" id="rd-add-group" value="${esc(customGroup)}" placeholder="group" style="width:120px;" />
+                <button type="button" class="rd-btn rd-btn-pri" id="rd-add-custom">手入力追加</button>
+              </div>
+              <details class="rd-details">
+                <summary>config/radar_symbols.json パッチ出力・PATコミット（PATはsessionStorage限定）</summary>
+                <div class="rd-row" style="margin-top:10px;">
+                  <input type="text" id="rd-gh-repo" value="${esc(ghRepo)}" placeholder="owner/repo" style="width:210px;" />
+                  <input type="text" id="rd-gh-branch" value="${esc(ghBranch)}" placeholder="main" style="width:90px;" />
+                  <input type="password" id="rd-gh-pat" value="${esc(sessionPat)}" placeholder="Fine-grained PAT (セッション限定)" style="flex:1 1 220px;" />
+                  <button type="button" class="rd-btn" id="rd-gen-symbols-patch">パッチJSON生成</button>
+                  <button type="button" class="rd-btn rd-btn-pri" id="rd-commit-symbols" ${isCommittingGh ? "disabled" : ""}>${isCommittingGh ? "コミット中..." : "PATでコミット"}</button>
+                  <button type="button" class="rd-btn" id="rd-clear-pat">PAT破棄</button>
+                </div>
+              </details>
             </div>
-            ${sectionsHtml || '<div class="rd-card"><div class="rd-sub">一致する用語がありません。</div></div>'}
           `;
         }
 
         function renderRadarView(evals, counts, filtered, snaps) {
           const sourceLabel = radarState.meta?.source || "local";
+          const disabledRows = radarState.watchlist.filter((w) => w.disabled);
           return `
             <div class="rd-card">
               <div class="rd-row" style="margin-top:2px;">
@@ -932,6 +1134,17 @@
               </div>
             </div>
 
+            ${renderCatalogPanel()}
+
+            ${showDisabledRows && disabledRows.length ? `
+              <div class="rd-card">
+                <div class="rd-title">無効化済み銘柄（論理削除）</div>
+                <div class="rd-row">
+                  ${disabledRows.map((d) => `<button type="button" class="rd-btn" data-enable-ticker="${esc(d.ticker)}">復元: ${esc(d.ticker)} ${esc(d.name || "")}</button>`).join("")}
+                </div>
+              </div>
+            ` : ""}
+
             <div class="rd-card">
               <div class="rd-title">レーダー評価・観測値入力</div>
               ${filtered.map((ev) => {
@@ -946,7 +1159,10 @@
                         <strong>${esc(ev.ticker)} ${esc(ev.name)}</strong>
                         <span class="rd-sub">(${esc(ev.role)} / ${esc(ev.leverage_type)} / ${esc(ev.group || "core_etf")})</span>
                       </div>
-                      <span class="rd-sub">歪み ${ev.flow_distortion_score}/3 | ATR比 ${ev.atr_ratio ?? "-"} | 乖離 ${ev.nav_gap_pct ?? "-"}%</span>
+                      <div class="rd-row">
+                        <span class="rd-sub">歪み ${ev.flow_distortion_score}/3 | ATR比 ${ev.atr_ratio ?? "-"} | 乖離 ${ev.nav_gap_pct ?? "-"}%</span>
+                        <button type="button" class="rd-btn" data-disable-ticker="${esc(ev.ticker)}">除外</button>
+                      </div>
                     </div>
                     <div class="rd-sub" style="margin-top:6px;">${ev.reasons.map((r) => `・${esc(r)}`).join(" / ")}</div>
                     <div class="rd-grid">
@@ -996,6 +1212,49 @@
                 </div>
               </details>
             </div>
+          `;
+        }
+
+        function renderGlossaryView() {
+          const q = glossaryQuery.trim().toLowerCase();
+          const sectionsHtml = glossarySections.map((sec) => {
+            const matched = !q
+              ? (sec.items || [])
+              : (sec.items || []).filter((it) =>
+                  [sec.title, it.term, it.lead, it.body, it.tip || ""]
+                    .join(" ")
+                    .toLowerCase()
+                    .includes(q)
+                );
+            if (!matched.length) return "";
+            return `
+              <div class="rd-card" id="gloss-${esc(sec.id)}">
+                <div class="rd-title">${esc(sec.title)}</div>
+                <div class="rd-sub" style="margin-bottom:10px;">${esc(sec.summary || "")}</div>
+                ${matched.map((it) => `
+                  <div class="rd-gloss-card">
+                    <div class="rd-gloss-term">
+                      ${it.badge ? `<span class="rd-badge rd-${esc(it.badge)}">${esc(it.badge)}</span>` : ""}
+                      <span>${esc(it.term)}</span>
+                    </div>
+                    <div class="rd-gloss-lead">${esc(it.lead || "")}</div>
+                    <div class="rd-gloss-body">${esc(it.body || "")}</div>
+                    ${it.tip ? `<div class="rd-gloss-tip">見方のコツ：${esc(it.tip)}</div>` : ""}
+                  </div>
+                `).join("")}
+              </div>
+            `;
+          }).join("");
+
+          return `
+            <div class="rd-card">
+              <div class="rd-title">レーダー用語集</div>
+              <div class="rd-row" style="margin-top:10px;">
+                <input type="search" id="rd-gloss-q" value="${esc(glossaryQuery)}" placeholder="用語・指標で検索" style="flex:1 1 260px;" />
+                ${glossaryQuery ? `<button type="button" class="rd-btn" id="rd-gloss-clear">クリア</button>` : ""}
+              </div>
+            </div>
+            ${sectionsHtml || '<div class="rd-card"><div class="rd-sub">一致する用語がありません。</div></div>'}
           `;
         }
 
@@ -1067,14 +1326,8 @@
 
           if (activeTab === "glossary") {
             const qInput = container.querySelector("#rd-gloss-q");
-            qInput?.addEventListener("input", (e) => {
-              glossaryQuery = e.target.value;
-              render();
-            });
-            container.querySelector("#rd-gloss-clear")?.addEventListener("click", () => {
-              glossaryQuery = "";
-              render();
-            });
+            qInput?.addEventListener("input", (e) => { glossaryQuery = e.target.value; render(); });
+            container.querySelector("#rd-gloss-clear")?.addEventListener("click", () => { glossaryQuery = ""; render(); });
             restoreFocusState(focusSnap);
             return;
           }
@@ -1087,6 +1340,62 @@
             render();
           });
           container.querySelectorAll("[data-filter]").forEach((btn) => btn.addEventListener("click", () => { filterStance = btn.dataset.filter; render(); }));
+
+          container.querySelector("#rd-cat-q")?.addEventListener("input", (e) => { catalogQuery = e.target.value; render(); });
+          container.querySelector("#rd-cat-clear")?.addEventListener("click", () => { catalogQuery = ""; render(); });
+          container.querySelector("#rd-show-disabled")?.addEventListener("change", (e) => { showDisabledRows = Boolean(e.target.checked); render(); });
+          container.querySelectorAll("[data-cat-add]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const spec = catalogSymbols.find((s) => s.ticker === btn.dataset.catAdd);
+              if (spec) addOrEnableTicker(spec);
+              render();
+            });
+          });
+
+          container.querySelector("#rd-add-ticker")?.addEventListener("input", (e) => { customTicker = e.target.value; });
+          container.querySelector("#rd-add-name")?.addEventListener("input", (e) => { customName = e.target.value; });
+          container.querySelector("#rd-add-role")?.addEventListener("change", (e) => { customRole = e.target.value; });
+          container.querySelector("#rd-add-lev")?.addEventListener("change", (e) => { customLev = e.target.value; });
+          container.querySelector("#rd-add-group")?.addEventListener("input", (e) => { customGroup = e.target.value; });
+          container.querySelector("#rd-add-custom")?.addEventListener("click", () => {
+            addOrEnableTicker({
+              ticker: customTicker,
+              name: customName || customTicker,
+              role: customRole,
+              leverage_type: customLev,
+              group: customGroup || "sector_watch",
+            });
+            customTicker = "";
+            customName = "";
+            render();
+          });
+
+          container.querySelector("#rd-gh-repo")?.addEventListener("input", (e) => { ghRepo = e.target.value; });
+          container.querySelector("#rd-gh-branch")?.addEventListener("input", (e) => { ghBranch = e.target.value; });
+          container.querySelector("#rd-gh-pat")?.addEventListener("input", (e) => {
+            sessionPat = e.target.value;
+            storage.saveSessionPat(sessionPat);
+          });
+          container.querySelector("#rd-clear-pat")?.addEventListener("click", () => {
+            sessionPat = "";
+            storage.clearSessionPat();
+            setBanner("ok", "セッションPATを破棄しました");
+            render();
+          });
+          container.querySelector("#rd-gen-symbols-patch")?.addEventListener("click", () => {
+            const cfg = RadarIOMod.buildRadarSymbolsConfig(radarState.watchlist);
+            transferJson = JSON.stringify(cfg, null, 2);
+            setBanner("ok", "config/radar_symbols.json 用パッチJSONを生成しました");
+            render();
+          });
+          container.querySelector("#rd-commit-symbols")?.addEventListener("click", () => commitSymbolsConfigToGitHub());
+
+          container.querySelectorAll("[data-disable-ticker]").forEach((btn) => {
+            btn.addEventListener("click", () => { setTickerDisabled(btn.dataset.disableTicker, true); render(); });
+          });
+          container.querySelectorAll("[data-enable-ticker]").forEach((btn) => {
+            btn.addEventListener("click", () => { setTickerDisabled(btn.dataset.enableTicker, false); render(); });
+          });
 
           container.querySelectorAll(".rd-item").forEach((card) => {
             const ticker = card.dataset.ticker;
@@ -1119,9 +1428,8 @@
           container.querySelector("#rd-cal-json")?.addEventListener("input", (e) => { calendarJsonInput = e.target.value; });
           container.querySelector("#rd-apply-cal")?.addEventListener("click", () => {
             const parsed = RadarIOMod.parseCalendarJson(calendarJsonInput);
-            if (!parsed.ok) {
-              setBanner("err", parsed.error);
-            } else {
+            if (!parsed.ok) setBanner("err", parsed.error);
+            else {
               calendarState = parsed.calendarState;
               storage.saveCalendarRef(calendarState);
               setBanner("ok", "カレンダー参照JSONを反映しました");
@@ -1146,9 +1454,8 @@
           container.querySelector("#rd-transfer")?.addEventListener("input", (e) => { transferJson = e.target.value; });
           container.querySelector("#rd-import")?.addEventListener("click", () => {
             const imp = RadarIOMod.importRadarJson(transferJson);
-            if (!imp.ok) {
-              setBanner("err", imp.error);
-            } else {
+            if (!imp.ok) setBanner("err", imp.error);
+            else {
               storage.saveSnapshot(radarState, "pre_import", "radar JSON import");
               const mergedState = RadarCoreMod.deepClone(imp.state);
               mergedState.watchlist = mergeImportedWatchlist(radarState.watchlist, mergedState.watchlist);
@@ -1187,11 +1494,11 @@
         }
       }
 
-      return { createRadarUI, FALLBACK_GLOSSARY_SECTIONS };
+      return { createRadarUI, FALLBACK_GLOSSARY_SECTIONS, FALLBACK_CATALOG_SYMBOLS };
     })();
 
     // =========================================================================
-    // 5. Bootstrap (static JSON -> GAS auto fallback -> localStorage -> seed)
+    // 5. Bootstrap
     // =========================================================================
     function createSeedRadarState() {
       return {
@@ -1257,9 +1564,10 @@
       let initialRadarState = baseLocalState;
       let bootSourceInfo = { type: "warn", msg: "静的JSON未取得のためローカル／シード状態で起動しました", shouldFallbackGas: true };
 
-      const [staticImp, glossaryRes] = await Promise.all([
+      const [staticImp, glossaryRes, catalogRes] = await Promise.all([
         tryFetchStaticJson("./data/radar_state.json"),
         tryFetchJson("./data/glossary_v1.json", 4000),
+        tryFetchJson("./data/symbol_catalog_v1.json", 4000),
       ]);
 
       if (staticImp.ok && staticImp.state) {
@@ -1270,10 +1578,16 @@
             return {
               ...prev,
               ...inc,
+              disabled: Boolean(prev.disabled),
               nav_gap_pct: (inc.nav_gap_pct === null || inc.nav_gap_pct === undefined) ? (prev.nav_gap_pct ?? null) : inc.nav_gap_pct,
               flow_flags: Array.isArray(inc.flow_flags) && inc.flow_flags.length > 0 ? inc.flow_flags : (prev.flow_flags || []),
             };
           });
+          for (const prev of loadedLocal.state.watchlist || []) {
+            if (!merged.watchlist.some((w) => w.ticker === prev.ticker)) {
+              merged.watchlist.push({ ...prev, source_status: prev.source_status || "pending_sync" });
+            }
+          }
         }
         initialRadarState = merged;
         storage.saveState(initialRadarState);
@@ -1290,12 +1604,17 @@
         ? glossaryRes.data.sections
         : RadarUIMod.FALLBACK_GLOSSARY_SECTIONS;
 
+      const catalogSymbols = catalogRes.ok && Array.isArray(catalogRes.data?.symbols) && catalogRes.data.symbols.length
+        ? catalogRes.data.symbols
+        : RadarUIMod.FALLBACK_CATALOG_SYMBOLS;
+
       const initialCalendarState = storage.loadCalendarRef() || createFallbackCalendarState();
       RadarUIMod.createRadarUI(appEl, {
         storage,
         initialRadarState,
         initialCalendarState,
         initialGlossarySections: glossarySections,
+        initialCatalogSymbols: catalogSymbols,
         bootSourceInfo,
       });
     }
