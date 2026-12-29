@@ -4,14 +4,14 @@
   "meta": {
     "as_of_date": "2026-12-29",
     "source": "gh_actions_yahoo_chart",
-    "generated_at": "2026-12-29T13:20:53+09:00",
+    "generated_at": "2026-12-29T13:29:33+09:00",
     "regime": "Trend_Calm",
     "regime_source": "gh_actions_yahoo_chart_atr_v1",
     "regime_metrics": {
       "avg_atr_ratio": 0.602,
       "max_atr_ratio": 0.77
     },
-    "stale_calendar": "weekday_only_v1",
+    "stale_calendar": "holidays_jp_v1",
     "total_symbols": 9,
     "error_count": 0
   },
