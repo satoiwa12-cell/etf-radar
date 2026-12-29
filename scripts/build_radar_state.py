@@ -7,6 +7,7 @@ import datetime as dt
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -146,13 +147,21 @@ def _fetch_yahoo_metrics(yf_ticker: str) -> dict[str, Any]:
         return {"ok": False, "error": str(err)}
 
 
-def _merge_nav_source(sym_cfg: dict[str, Any], feeds_map: dict[str, Any]) -> dict[str, Any]:
+def _merge_nav_source(sym_cfg: dict[str, Any], feeds_obj: dict[str, Any]) -> dict[str, Any]:
     ticker = str(sym_cfg.get("ticker") or "").strip().upper()
+    defaults = feeds_obj.get("defaults") if isinstance(feeds_obj.get("defaults"), dict) else {}
+    feeds_map = feeds_obj.get("feeds") if isinstance(feeds_obj.get("feeds"), dict) else {}
+    feed = feeds_map.get(ticker) if isinstance(feeds_map.get(ticker), dict) else {}
+    sym_nav = sym_cfg.get("nav_source") if isinstance(sym_cfg.get("nav_source"), dict) else {}
+
     merged = dict(sym_cfg)
-    feed = feeds_map.get(ticker)
-    if isinstance(feed, dict) and feed.get("url"):
-        sym_nav = sym_cfg.get("nav_source") if isinstance(sym_cfg.get("nav_source"), dict) else {}
-        merged["nav_source"] = {**feed, **sym_nav, "url": sym_nav.get("url") or feed.get("url")}
+    if feed or sym_nav:
+        merged_nav = {**defaults, **feed, **sym_nav}
+        url = str(sym_nav.get("url") or feed.get("url") or "").strip()
+        merged_nav["url"] = url
+        if "enabled" not in sym_nav and "enabled" in feed:
+            merged_nav["enabled"] = bool(feed["enabled"])
+        merged["nav_source"] = merged_nav
     return merged
 
 
@@ -162,7 +171,7 @@ def main() -> None:
 
     symbols_cfg = _load_json_if_exists(SYMBOLS_PATH, {"symbols": []})
     raw_symbols = symbols_cfg.get("symbols") or []
-    nav_feeds = (_load_json_if_exists(NAV_FEEDS_PATH, {}).get("feeds") or {})
+    nav_feeds_obj = _load_json_if_exists(NAV_FEEDS_PATH, {})
     prev_map = _load_prev_watchlist_map(OUT_PATH)
 
     watchlist: list[dict[str, Any]] = []
@@ -181,7 +190,7 @@ def main() -> None:
         yf_res = _fetch_yahoo_metrics(yf_ticker) if enabled else {"ok": False, "error": "disabled"}
         last_close = yf_res.get("last_close") if yf_res.get("ok") else None
 
-        merged_cfg = _merge_nav_source(sym, nav_feeds)
+        merged_cfg = _merge_nav_source(sym, nav_feeds_obj)
         nav_res = resolve_nav_gap(merged_cfg, last_close, prev_row)
         status_key = str(nav_res.get("nav_source_status") or "missing")
         nav_counts[status_key] = nav_counts.get(status_key, 0) + 1
