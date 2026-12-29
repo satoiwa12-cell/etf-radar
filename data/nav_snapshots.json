@@ -11,7 +11,7 @@
       "source_type": "toushin_csv",
       "unit_basis": "per_1_unit",
       "max_age_days": 3,
-      "updated_at": "2026-12-29T20:46:56+09:00",
+      "updated_at": "2026-12-29T21:22:57+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
     },
     "1615": {
@@ -20,7 +20,7 @@
       "source_type": "toushin_csv",
       "unit_basis": "per_1_unit",
       "max_age_days": 3,
-      "updated_at": "2026-12-29T20:46:58+09:00",
+      "updated_at": "2026-12-29T21:22:59+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
     },
     "1306": {
@@ -29,7 +29,7 @@
       "source_type": "toushin_csv",
       "unit_basis": "per_1_unit",
       "max_age_days": 3,
-      "updated_at": "2026-12-29T20:46:55+09:00",
+      "updated_at": "2026-12-29T21:22:56+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
     },
     "200A": {
@@ -38,9 +38,9 @@
       "source_type": "toushin_csv",
       "unit_basis": "per_1_unit",
       "max_age_days": 3,
-      "updated_at": "2026-12-29T20:46:59+09:00",
+      "updated_at": "2026-12-29T21:23:00+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
     }
   },
-  "updated_at": "2026-12-29T20:46:59+09:00"
+  "updated_at": "2026-12-29T21:23:00+09:00"
 }
