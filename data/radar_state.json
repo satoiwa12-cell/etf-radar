@@ -9,11 +9,11 @@
     "nav_counts": {
       "ok": 0,
       "fallback_prev": 0,
-      "error": 1,
-      "missing": 9,
+      "error": 0,
+      "missing": 10,
       "nav_only_no_close": 0
     },
-    "updated_at": "2026-12-29T15:56:01.110523+09:00"
+    "updated_at": "2026-12-29T16:07:52.646786+09:00"
   },
   "thresholds": {
     "atr_high_ratio": 1.5,
@@ -226,11 +226,10 @@
       "nav_value": null,
       "nav_as_of": null,
       "nav_gap_pct": null,
-      "nav_source_status": "error",
+      "nav_source_status": "missing",
       "nav_gap_threshold_pct": 0.8,
       "flow_flags": [],
-      "source_status": "gh_actions_yahoo_chart",
-      "nav_error": "scale mismatch suspected (close=417.5, nav=0.1200, ratio=3479.1667, raw_nav=12.0, scale=0.01)"
+      "source_status": "gh_actions_yahoo_chart"
     }
   ],
   "evaluations": []
