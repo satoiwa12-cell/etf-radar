@@ -13,7 +13,7 @@ from typing import Any
 
 USER_AGENT = "Mozilla/5.0 (compatible; etf-radar-bot/1.0)"
 TIMEOUT_SEC = 12
-MAX_ABS_GAP_PCT = 25.0
+DEFAULT_MAX_ABS_GAP_PCT = 25.0
 
 
 def _extract_by_path(obj: Any, dot_path: str | None) -> Any:
@@ -59,13 +59,15 @@ def _http_get_text(url: str) -> str:
 
 
 def _parse_nav_from_source(source_cfg: dict[str, Any]) -> tuple[float | None, str | None]:
-    src_type = str(source_cfg.get("type") or "").strip().lower()
+    src_type = str(source_cfg.get("type") or "json").strip().lower()
     url = str(source_cfg.get("url") or "").strip()
     if not url or src_type not in {"json", "csv", "regex"}:
         return None, None
 
     text = _http_get_text(url)
-    scale = _to_float(source_cfg.get("nav_scale")) or 1.0
+    scale = _to_float(source_cfg.get("nav_scale"))
+    if scale is None or scale <= 0:
+        scale = 1.0
 
     if src_type == "json":
         payload = json.loads(text)
@@ -108,7 +110,13 @@ def resolve_nav_gap(
     prev_gap = _to_float((prev_row or {}).get("nav_gap_pct"))
 
     source_cfg = symbol_cfg.get("nav_source")
-    if isinstance(source_cfg, dict) and source_cfg.get("url"):
+    enabled = bool(isinstance(source_cfg, dict) and source_cfg.get("enabled", True) and str(source_cfg.get("url") or "").strip())
+    allow_prev = True if not isinstance(source_cfg, dict) else bool(source_cfg.get("allow_prev_fallback", True))
+    max_abs_gap = _to_float((source_cfg or {}).get("max_abs_gap_pct")) if isinstance(source_cfg, dict) else None
+    if max_abs_gap is None or max_abs_gap <= 0:
+        max_abs_gap = DEFAULT_MAX_ABS_GAP_PCT
+
+    if enabled:
         try:
             nav_val, nav_as_of = _parse_nav_from_source(source_cfg)
             if nav_val is None or nav_val <= 0:
@@ -117,15 +125,15 @@ def resolve_nav_gap(
                 return {
                     "nav_value": round(nav_val, 4),
                     "nav_as_of": nav_as_of,
-                    "nav_gap_pct": prev_gap,
+                    "nav_gap_pct": prev_gap if allow_prev else None,
                     "nav_source_status": "nav_only_no_close",
                 }
             ratio = market_close / nav_val
             if not (0.5 <= ratio <= 2.0):
                 raise ValueError(f"scale mismatch suspected (close/nav={ratio:.3f})")
             gap_pct = (market_close - nav_val) / nav_val * 100.0
-            if abs(gap_pct) > MAX_ABS_GAP_PCT:
-                raise ValueError(f"gap exceeds sanity cap ({gap_pct:.2f}%)")
+            if abs(gap_pct) > max_abs_gap:
+                raise ValueError(f"gap exceeds sanity cap ({gap_pct:.2f}% > {max_abs_gap}%)")
             return {
                 "nav_value": round(nav_val, 4),
                 "nav_as_of": nav_as_of,
@@ -133,7 +141,7 @@ def resolve_nav_gap(
                 "nav_source_status": "ok",
             }
         except (urllib.error.URLError, TimeoutError, ValueError, KeyError, json.JSONDecodeError, RuntimeError) as err:
-            if prev_gap is not None:
+            if allow_prev and prev_gap is not None:
                 return {
                     "nav_value": prev_nav,
                     "nav_as_of": prev_as_of,
@@ -149,7 +157,7 @@ def resolve_nav_gap(
                 "nav_error": str(err),
             }
 
-    if prev_gap is not None:
+    if allow_prev and prev_gap is not None:
         return {
             "nav_value": prev_nav,
             "nav_as_of": prev_as_of,
@@ -163,4 +171,3 @@ def resolve_nav_gap(
         "nav_gap_pct": None,
         "nav_source_status": "missing",
     }
-
