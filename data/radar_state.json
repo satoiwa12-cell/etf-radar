@@ -8,13 +8,13 @@
     "source": "gh_actions_yahoo_chart",
     "nav_counts": {
       "ok": 0,
-      "stale_nav": 0,
+      "stale_nav": 1,
       "fallback_prev": 0,
       "error": 0,
-      "missing": 10,
+      "missing": 9,
       "nav_only_no_close": 0
     },
-    "updated_at": "2026-12-29T17:50:36.859746+09:00"
+    "updated_at": "2026-12-29T19:28:06.734998+09:00"
   },
   "thresholds": {
     "atr_high_ratio": 1.5,
@@ -189,11 +189,11 @@
       "last_close": 3579.0,
       "atr_recent": 41.9286,
       "atr_20d": 41.9286,
-      "nav_value": null,
-      "nav_as_of": null,
-      "nav_gap_pct": null,
-      "nav_source_status": "missing",
-      "nav_stale_days": null,
+      "nav_value": 3549.89,
+      "nav_as_of": "2026-12-28",
+      "nav_gap_pct": 0.82,
+      "nav_source_status": "stale_nav",
+      "nav_stale_days": 1,
       "nav_gap_threshold_pct": 1,
       "flow_flags": [],
       "source_status": "gh_actions_yahoo_chart"
