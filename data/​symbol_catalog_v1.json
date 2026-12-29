@@ -1,1 +1,183 @@
 
+{
+  "schema_version": "1.0.0",
+  "updated_at": "2026-12-29",
+  "symbols": [
+    {
+      "ticker": "200A",
+      "yf": "200A.T",
+      "name": "日経平均高配当株50指数連動型等",
+      "role": "defensive",
+      "leverage_type": "spot_1x",
+      "group": "core_etf",
+      "nav_gap_threshold_pct": 1.0,
+      "heatmap_tags": ["JP_HIGH_DIV", "DEFENSIVE"],
+      "priority": 10
+    },
+    {
+      "ticker": "2644",
+      "yf": "2644.T",
+      "name": "Global X 日本株式 高配当 ETF",
+      "role": "defensive",
+      "leverage_type": "spot_1x",
+      "group": "core_etf",
+      "nav_gap_threshold_pct": 1.0,
+      "heatmap_tags": ["JP_HIGH_DIV", "GLOBAL_X"],
+      "priority": 20
+    },
+    {
+      "ticker": "1540",
+      "yf": "1540.T",
+      "name": "純金上場信託",
+      "role": "hedge_commodity",
+      "leverage_type": "spot_1x",
+      "group": "hedge_macro",
+      "nav_gap_threshold_pct": 1.2,
+      "heatmap_tags": ["GOLD", "INFLATION_HEDGE"],
+      "priority": 30
+    },
+    {
+      "ticker": "1357",
+      "yf": "1357.T",
+      "name": "日経ダブルインバース",
+      "role": "index_bear",
+      "leverage_type": "inverse_2x",
+      "group": "leverage_hedge",
+      "nav_gap_threshold_pct": 1.5,
+      "heatmap_tags": ["INVERSE_2X", "HEDGE"],
+      "priority": 40
+    },
+    {
+      "ticker": "1615",
+      "yf": "1615.T",
+      "name": "TOPIX電機・精密系ETF相当枠",
+      "role": "sector_cycle",
+      "leverage_type": "spot_1x",
+      "group": "sector_watch",
+      "nav_gap_threshold_pct": 1.0,
+      "heatmap_tags": ["ELECTRIC_PRECISION", "TOPIX17"],
+      "priority": 50
+    },
+    {
+      "ticker": "2243",
+      "yf": "2243.T",
+      "name": "Global X 日経225 カバード・コール",
+      "role": "defensive",
+      "leverage_type": "spot_1x",
+      "group": "core_etf",
+      "nav_gap_threshold_pct": 1.0,
+      "heatmap_tags": ["COVERED_CALL", "INCOME"],
+      "priority": 60
+    },
+    {
+      "ticker": "1570",
+      "yf": "1570.T",
+      "name": "日経平均レバレッジ",
+      "role": "index_bull",
+      "leverage_type": "leveraged_2x",
+      "group": "leverage_hedge",
+      "nav_gap_threshold_pct": 1.5,
+      "heatmap_tags": ["LEVERAGE_2X", "NIKKEI"],
+      "priority": 70
+    },
+    {
+      "ticker": "1489",
+      "yf": "1489.T",
+      "name": "NEXT FUNDS 日経平均高配当株50",
+      "role": "defensive",
+      "leverage_type": "spot_1x",
+      "group": "core_etf",
+      "nav_gap_threshold_pct": 1.0,
+      "heatmap_tags": ["JP_HIGH_DIV", "NEXT_FUNDS"],
+      "priority": 80
+    },
+    {
+      "ticker": "1343",
+      "yf": "1343.T",
+      "name": "NEXT FUNDS 東証REIT指数",
+      "role": "real_estate",
+      "leverage_type": "spot_1x",
+      "group": "real_estate",
+      "nav_gap_threshold_pct": 1.0,
+      "heatmap_tags": ["J_REIT", "RATE_SENSITIVE"],
+      "priority": 90
+    },
+    {
+      "ticker": "1306",
+      "yf": "1306.T",
+      "name": "NEXT FUNDS TOPIX連動型上場投信",
+      "role": "index_bull",
+      "leverage_type": "spot_1x",
+      "group": "core_etf",
+      "nav_gap_threshold_pct": 0.8,
+      "heatmap_tags": ["TOPIX", "BENCHMARK"],
+      "priority": 100
+    },
+    {
+      "ticker": "1617",
+      "yf": "1617.T",
+      "name": "NEXT FUNDS 分散投資食品（TOPIX-17）",
+      "role": "defensive",
+      "leverage_type": "spot_1x",
+      "group": "sector_watch",
+      "nav_gap_threshold_pct": 1.2,
+      "heatmap_tags": ["FOODS", "TOPIX17"],
+      "priority": 110
+    },
+    {
+      "ticker": "1621",
+      "yf": "1621.T",
+      "name": "NEXT FUNDS 医薬品（TOPIX-17）",
+      "role": "defensive",
+      "leverage_type": "spot_1x",
+      "group": "sector_watch",
+      "nav_gap_threshold_pct": 1.2,
+      "heatmap_tags": ["PHARMA", "TOPIX17"],
+      "priority": 120
+    },
+    {
+      "ticker": "1622",
+      "yf": "1622.T",
+      "name": "NEXT FUNDS 自動車・輸送機（TOPIX-17）",
+      "role": "sector_cycle",
+      "leverage_type": "spot_1x",
+      "group": "sector_watch",
+      "nav_gap_threshold_pct": 1.2,
+      "heatmap_tags": ["AUTO", "TOPIX17"],
+      "priority": 130
+    },
+    {
+      "ticker": "1625",
+      "yf": "1625.T",
+      "name": "NEXT FUNDS 鉄鋼・非鉄（TOPIX-17）",
+      "role": "sector_cycle",
+      "leverage_type": "spot_1x",
+      "group": "sector_watch",
+      "nav_gap_threshold_pct": 1.2,
+      "heatmap_tags": ["MATERIALS", "TOPIX17"],
+      "priority": 140
+    },
+    {
+      "ticker": "1631",
+      "yf": "1631.T",
+      "name": "NEXT FUNDS 銀行（TOPIX-17）",
+      "role": "sector_cycle",
+      "leverage_type": "spot_1x",
+      "group": "sector_watch",
+      "nav_gap_threshold_pct": 1.2,
+      "heatmap_tags": ["BANKS", "TOPIX17"],
+      "priority": 150
+    },
+    {
+      "ticker": "1671",
+      "yf": "1671.T",
+      "name": "WTI原油価格連動型上場投信",
+      "role": "hedge_commodity",
+      "leverage_type": "spot_1x",
+      "group": "hedge_macro",
+      "nav_gap_threshold_pct": 1.5,
+      "heatmap_tags": ["OIL", "ENERGY"],
+      "priority": 160
+    }
+  ]
+}
