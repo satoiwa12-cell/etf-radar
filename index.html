@@ -188,7 +188,7 @@
         for (const ev of activeL2) {
           if (!ev.date) continue;
           if (ev.date === asOfDate) {
-            items.push({ ...deepClone(ev), source_layer: "L2", is_window_hit: false });
+            items.push({ ...deepClone(ev), source_layer: "L2", date: asOfDate, is_window_hit: false });
           } else if (ev.window && isDateInWindow(asOfDate, ev.date, ev.window)) {
             items.push({ ...deepClone(ev), source_layer: "L2", anchor_date: ev.date, date: asOfDate, is_window_hit: true });
           }
@@ -196,7 +196,7 @@
         for (const ev of activeL3) {
           if (ev.date) {
             if (ev.date === asOfDate) {
-              items.push({ ...deepClone(ev), source_layer: "L3", is_window_hit: false });
+              items.push({ ...deepClone(ev), source_layer: "L3", date: asOfDate, is_window_hit: false });
             } else if (ev.window && isDateInWindow(asOfDate, ev.date, ev.window)) {
               items.push({ ...deepClone(ev), source_layer: "L3", anchor_date: ev.date, date: asOfDate, is_window_hit: true });
             }
@@ -721,7 +721,7 @@
 
         function loadSessionPat() {
           try {
-            return sessionStorageRef?.getItem(STORAGE_KEYS.SESSION_PAT) || "";
+            return (sessionStorageRef?.getItem(STORAGE_KEYS.SESSION_PAT) || "").trim();
           } catch {
             return "";
           }
@@ -873,6 +873,7 @@
 
         let gasUrl = typeof storage.loadGasUrl === "function" ? storage.loadGasUrl() : "";
         let sessionPat = typeof storage.loadSessionPat === "function" ? storage.loadSessionPat() : "";
+        let ghUsername = "etf-radar-pat";
         let ghRepo = "satoiwa12-cell/etf-radar";
         let ghBranch = "main";
         let activeTab = "radar";
@@ -960,12 +961,21 @@
           setBanner("ok", `${ticker} を${disabled ? "無効化（論理削除）" : "再有効化"}しました`);
         }
 
+        function syncPatFromDom() {
+          const el = container.querySelector("#rd-gh-pat");
+          if (el) {
+            sessionPat = String(el.value || "").trim();
+            storage.saveSessionPat(sessionPat);
+          }
+          return sessionPat;
+        }
+
         async function commitSymbolsConfigToGitHub() {
-          const pat = String(sessionPat || "").trim();
+          const pat = syncPatFromDom();
           const repo = String(ghRepo || "").trim();
           const branch = String(ghBranch || "main").trim() || "main";
           if (!pat || !repo.includes("/")) {
-            setBanner("err", "セッションPATとリポジトリ（owner/repo）を入力してください");
+            setBanner("err", "セッションPAT（自動入力または貼り付け）とリポジトリ（owner/repo）を入力してください");
             render();
             return;
           }
@@ -1066,6 +1076,7 @@
           }).slice(0, 12);
 
           const disabledList = radarState.watchlist.filter((w) => w.disabled);
+          const patStatus = sessionPat ? "sessionStorage保持中" : "未入力（パスワードマネージャーから呼び出し可）";
 
           return `
             <div class="rd-card">
@@ -1093,16 +1104,19 @@
                 <input type="text" id="rd-add-group" value="${esc(customGroup)}" placeholder="group" style="width:120px;" />
                 <button type="button" class="rd-btn rd-btn-pri" id="rd-add-custom">手入力追加</button>
               </div>
-              <details class="rd-details">
-                <summary>config/radar_symbols.json パッチ出力・PATコミット（PATはsessionStorage限定）</summary>
-                <div class="rd-row" style="margin-top:10px;">
-                  <input type="text" id="rd-gh-repo" value="${esc(ghRepo)}" placeholder="owner/repo" style="width:210px;" />
-                  <input type="text" id="rd-gh-branch" value="${esc(ghBranch)}" placeholder="main" style="width:90px;" />
-                  <input type="password" id="rd-gh-pat" value="${esc(sessionPat)}" placeholder="Fine-grained PAT (セッション限定)" style="flex:1 1 220px;" />
-                  <button type="button" class="rd-btn" id="rd-gen-symbols-patch">パッチJSON生成</button>
-                  <button type="button" class="rd-btn rd-btn-pri" id="rd-commit-symbols" ${isCommittingGh ? "disabled" : ""}>${isCommittingGh ? "コミット中..." : "PATでコミット"}</button>
-                  <button type="button" class="rd-btn" id="rd-clear-pat">PAT破棄</button>
-                </div>
+              <details class="rd-details" open>
+                <summary>config/radar_symbols.json パッチ出力・PATコミット（${esc(patStatus)}）</summary>
+                <form id="rd-pat-form" autocomplete="on" onsubmit="return false;">
+                  <div class="rd-row" style="margin-top:10px;">
+                    <input type="text" id="rd-gh-repo" value="${esc(ghRepo)}" placeholder="owner/repo" style="width:210px;" />
+                    <input type="text" id="rd-gh-branch" value="${esc(ghBranch)}" placeholder="main" style="width:90px;" />
+                    <input type="text" id="rd-gh-user" name="username" value="${esc(ghUsername)}" autocomplete="username" placeholder="識別名" style="width:140px;" />
+                    <input type="password" id="rd-gh-pat" name="password" value="${esc(sessionPat)}" autocomplete="current-password" spellcheck="false" autocapitalize="off" placeholder="Fine-grained PAT（sessionStorage限定）" style="flex:1 1 220px;" />
+                    <button type="button" class="rd-btn" id="rd-gen-symbols-patch">パッチJSON生成</button>
+                    <button type="submit" class="rd-btn rd-btn-pri" id="rd-commit-symbols" ${isCommittingGh ? "disabled" : ""}>${isCommittingGh ? "コミット中..." : "PATでコミット"}</button>
+                    <button type="button" class="rd-btn" id="rd-clear-pat">PAT破棄</button>
+                  </div>
+                </form>
               </details>
             </div>
           `;
@@ -1372,13 +1386,19 @@
 
           container.querySelector("#rd-gh-repo")?.addEventListener("input", (e) => { ghRepo = e.target.value; });
           container.querySelector("#rd-gh-branch")?.addEventListener("input", (e) => { ghBranch = e.target.value; });
-          container.querySelector("#rd-gh-pat")?.addEventListener("input", (e) => {
-            sessionPat = e.target.value;
+          container.querySelector("#rd-gh-user")?.addEventListener("input", (e) => { ghUsername = e.target.value; });
+          const patInput = container.querySelector("#rd-gh-pat");
+          const syncPatHandler = (e) => {
+            sessionPat = String(e.target.value || "").trim();
             storage.saveSessionPat(sessionPat);
-          });
+          };
+          patInput?.addEventListener("input", syncPatHandler);
+          patInput?.addEventListener("change", syncPatHandler);
+
           container.querySelector("#rd-clear-pat")?.addEventListener("click", () => {
             sessionPat = "";
             storage.clearSessionPat();
+            if (patInput) patInput.value = "";
             setBanner("ok", "セッションPATを破棄しました");
             render();
           });
@@ -1388,7 +1408,10 @@
             setBanner("ok", "config/radar_symbols.json 用パッチJSONを生成しました");
             render();
           });
-          container.querySelector("#rd-commit-symbols")?.addEventListener("click", () => commitSymbolsConfigToGitHub());
+          container.querySelector("#rd-pat-form")?.addEventListener("submit", (e) => {
+            e.preventDefault();
+            commitSymbolsConfigToGitHub();
+          });
 
           container.querySelectorAll("[data-disable-ticker]").forEach((btn) => {
             btn.addEventListener("click", () => { setTickerDisabled(btn.dataset.disableTicker, true); render(); });
