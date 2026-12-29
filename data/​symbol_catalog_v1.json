@@ -50,7 +50,7 @@
     {
       "ticker": "1615",
       "yf": "1615.T",
-      "name": "TOPIX電機・精密系ETF相当枠",
+      "name": "NEXT FUNDS東証銀行業株価指数連動型上場投信",
       "role": "sector_cycle",
       "leverage_type": "spot_1x",
       "group": "sector_watch",
