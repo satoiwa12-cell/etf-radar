@@ -58,11 +58,11 @@ def _http_get_text(url: str) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
-def _parse_nav_from_source(source_cfg: dict[str, Any]) -> tuple[float | None, str | None]:
+def _parse_nav_from_source(source_cfg: dict[str, Any]) -> tuple[float | None, str | None, dict[str, Any]]:
     src_type = str(source_cfg.get("type") or "json").strip().lower()
     url = str(source_cfg.get("url") or "").strip()
     if not url or src_type not in {"json", "csv", "regex"}:
-        return None, None
+        return None, None, {}
 
     text = _http_get_text(url)
     scale = _to_float(source_cfg.get("nav_scale"))
@@ -74,7 +74,8 @@ def _parse_nav_from_source(source_cfg: dict[str, Any]) -> tuple[float | None, st
         nav_raw = _extract_by_path(payload, source_cfg.get("nav_path") or "nav")
         as_of = _extract_by_path(payload, source_cfg.get("as_of_path") or "as_of")
         nav = _to_float(nav_raw)
-        return (nav * scale if nav is not None else None), (str(as_of) if as_of else None)
+        diag = {"src_type": "json", "raw_nav": nav, "scale": scale}
+        return (nav * scale if nav is not None else None), (str(as_of) if as_of else None), diag
 
     if src_type == "csv":
         reader = csv.DictReader(io.StringIO(text))
@@ -84,19 +85,21 @@ def _parse_nav_from_source(source_cfg: dict[str, Any]) -> tuple[float | None, st
         for row in reader:
             last_row = row
         if not last_row:
-            return None, None
+            return None, None, {"src_type": "csv", "raw_nav": None, "scale": scale}
         nav = _to_float(last_row.get(nav_col))
         as_of = (last_row.get(date_col) or "").strip() or None
-        return (nav * scale if nav is not None else None), as_of
+        diag = {"src_type": "csv", "raw_nav": nav, "scale": scale}
+        return (nav * scale if nav is not None else None), as_of, diag
 
     pattern = str(source_cfg.get("regex") or "").strip()
     if not pattern:
-        return None, None
+        return None, None, {"src_type": "regex", "raw_nav": None, "scale": scale}
     m = re.search(pattern, text)
     if not m:
-        return None, None
+        return None, None, {"src_type": "regex", "raw_nav": None, "scale": scale}
     nav = _to_float(m.group(1))
-    return (nav * scale if nav is not None else None), None
+    diag = {"src_type": "regex", "raw_nav": nav, "scale": scale}
+    return (nav * scale if nav is not None else None), None, diag
 
 
 def resolve_nav_gap(
@@ -110,7 +113,11 @@ def resolve_nav_gap(
     prev_gap = _to_float((prev_row or {}).get("nav_gap_pct"))
 
     source_cfg = symbol_cfg.get("nav_source")
-    enabled = bool(isinstance(source_cfg, dict) and source_cfg.get("enabled", True) and str(source_cfg.get("url") or "").strip())
+    enabled = bool(
+        isinstance(source_cfg, dict)
+        and source_cfg.get("enabled", True)
+        and str(source_cfg.get("url") or "").strip()
+    )
     allow_prev = True if not isinstance(source_cfg, dict) else bool(source_cfg.get("allow_prev_fallback", True))
     max_abs_gap = _to_float((source_cfg or {}).get("max_abs_gap_pct")) if isinstance(source_cfg, dict) else None
     if max_abs_gap is None or max_abs_gap <= 0:
@@ -118,9 +125,9 @@ def resolve_nav_gap(
 
     if enabled:
         try:
-            nav_val, nav_as_of = _parse_nav_from_source(source_cfg)
+            nav_val, nav_as_of, diag = _parse_nav_from_source(source_cfg)
             if nav_val is None or nav_val <= 0:
-                raise ValueError("parsed NAV is missing or non-positive")
+                raise ValueError(f"parsed NAV is missing or non-positive (diag={diag})")
             if market_close is None or market_close <= 0:
                 return {
                     "nav_value": round(nav_val, 4),
@@ -130,10 +137,16 @@ def resolve_nav_gap(
                 }
             ratio = market_close / nav_val
             if not (0.5 <= ratio <= 2.0):
-                raise ValueError(f"scale mismatch suspected (close/nav={ratio:.3f})")
+                raise ValueError(
+                    f"scale mismatch suspected (close={market_close}, nav={nav_val:.4f}, "
+                    f"ratio={ratio:.4f}, raw_nav={diag.get('raw_nav')}, scale={diag.get('scale')})"
+                )
             gap_pct = (market_close - nav_val) / nav_val * 100.0
             if abs(gap_pct) > max_abs_gap:
-                raise ValueError(f"gap exceeds sanity cap ({gap_pct:.2f}% > {max_abs_gap}%)")
+                raise ValueError(
+                    f"gap exceeds sanity cap ({gap_pct:.2f}% > {max_abs_gap}%, "
+                    f"close={market_close}, nav={nav_val:.4f}, ratio={ratio:.4f})"
+                )
             return {
                 "nav_value": round(nav_val, 4),
                 "nav_as_of": nav_as_of,
