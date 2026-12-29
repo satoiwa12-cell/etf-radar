@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: radar-update-${{ github.ref }}
+  group: etf-radar-data-lane
   cancel-in-progress: false
 
 jobs:
@@ -41,9 +41,19 @@ jobs:
           p = Path("data/radar_state.json")
           data = json.loads(p.read_text(encoding="utf-8"))
           assert data.get("mode") == "radar_alert_only", "invalid mode"
-          assert isinstance(data.get("watchlist"), list) and len(data["watchlist"]) > 0, "empty watchlist"
-          assert (data.get("meta") or {}).get("as_of_date"), "missing as_of_date"
-          print(f"Verified radar_state.json: {len(data['watchlist'])} symbols, as_of={data['meta']['as_of_date']}, cal={data['meta'].get('stale_calendar')}")
+          wl = data.get("watchlist")
+          assert isinstance(wl, list) and len(wl) > 0, "empty watchlist"
+          meta = data.get("meta") or {}
+          assert meta.get("as_of_date"), "missing as_of_date"
+          nav_counts = meta.get("nav_counts") or {}
+          assert isinstance(nav_counts, dict), "missing nav_counts"
+          if nav_counts.get("error", 0) > 0:
+              print(f"::warning::NAV errors detected: {nav_counts}")
+          print(
+              f"Verified radar_state.json: {len(wl)} symbols, "
+              f"as_of={meta['as_of_date']}, cal_src={meta.get('calendar_source')}, "
+              f"nav_counts={nav_counts}"
+          )
           PY
 
       - name: Commit and push if changed
@@ -51,9 +61,6 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data/radar_state.json
-          if [ -f data/jp_trading_calendar.json ]; then
-            git add data/jp_trading_calendar.json
-          fi
           if git diff --staged --quiet; then
             echo "No changes to radar outputs"
             exit 0
