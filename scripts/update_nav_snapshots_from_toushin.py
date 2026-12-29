@@ -25,7 +25,7 @@ JST = dt.timezone(dt.timedelta(hours=9))
 ETF_MASTER: dict[str, dict[str, Any]] = {
     "1306": {"isin": "JP3027630007", "assoc": "", "unit": 100, "max_age_days": 3},
     "1489": {"isin": "JP3048390003", "assoc": "01314172", "unit": 100, "max_age_days": 3},
-    "1615": {"isin": "", "assoc": "01315024", "unit": 100, "max_age_days": 3},
+    "1615": {"isin": "JP3040170007", "assoc": "01315024", "unit": 100, "max_age_days": 3},
     "200A": {"isin": "", "assoc": "01311246", "unit": 100, "max_age_days": 3},
 }
 
