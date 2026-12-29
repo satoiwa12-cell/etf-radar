@@ -28,6 +28,8 @@ jobs:
           python-version: "3.12"
 
       - name: Build data/radar_state.json
+        env:
+          JQUANTS_API_KEY: ${{ secrets.JQUANTS_API_KEY }}
         run: python3 scripts/build_radar_state.py
 
       - name: Verify generated JSON schema
@@ -41,7 +43,7 @@ jobs:
           assert data.get("mode") == "radar_alert_only", "invalid mode"
           assert isinstance(data.get("watchlist"), list) and len(data["watchlist"]) > 0, "empty watchlist"
           assert (data.get("meta") or {}).get("as_of_date"), "missing as_of_date"
-          print(f"Verified radar_state.json: {len(data['watchlist'])} symbols, as_of={data['meta']['as_of_date']}")
+          print(f"Verified radar_state.json: {len(data['watchlist'])} symbols, as_of={data['meta']['as_of_date']}, cal={data['meta'].get('stale_calendar')}")
           PY
 
       - name: Commit and push if changed
@@ -49,8 +51,11 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data/radar_state.json
+          if [ -f data/jp_trading_calendar.json ]; then
+            git add data/jp_trading_calendar.json
+          fi
           if git diff --staged --quiet; then
-            echo "No changes to data/radar_state.json"
+            echo "No changes to radar outputs"
             exit 0
           fi
           git diff --staged --stat
