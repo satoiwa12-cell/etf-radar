@@ -1,1 +1,58 @@
+name: Update ETF Radar State
 
+on:
+  schedule:
+    - cron: "15 7 * * 1-5" # 16:15 JST (Mon-Fri)
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: radar-update-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-radar-state:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build data/radar_state.json
+        run: python3 scripts/build_radar_state.py
+
+      - name: Verify generated JSON schema
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          p = Path("data/radar_state.json")
+          data = json.loads(p.read_text(encoding="utf-8"))
+          assert data.get("mode") == "radar_alert_only", "invalid mode"
+          assert isinstance(data.get("watchlist"), list) and len(data["watchlist"]) > 0, "empty watchlist"
+          assert (data.get("meta") or {}).get("as_of_date"), "missing as_of_date"
+          print(f"Verified radar_state.json: {len(data['watchlist'])} symbols, as_of={data['meta']['as_of_date']}")
+          PY
+
+      - name: Commit and push if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/radar_state.json
+          if git diff --staged --quiet; then
+            echo "No changes to data/radar_state.json"
+            exit 0
+          fi
+          git diff --staged --stat
+          git commit -m "chore(radar): update radar_state.json [skip ci]"
+          git push
