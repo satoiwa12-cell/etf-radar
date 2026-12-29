@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -17,6 +18,9 @@ JST = timezone(timedelta(hours=9))
 ROOT_DIR = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT_DIR / "config" / "radar_symbols.json"
 OUTPUT_PATH = ROOT_DIR / "data" / "radar_state.json"
+CAL_CACHE_PATH = ROOT_DIR / "data" / "jp_trading_calendar.json"
+
+JQUANTS_CALENDAR_URL = "https://api.jquants.com/v2/markets/calendar"
 
 VALID_ROLES = {
     "index_bull",
@@ -57,12 +61,117 @@ def normalize_leverage_type(item: dict[str, Any], default_lev: str = "spot_1x") 
     return default_lev
 
 
-def is_business_day(d: date) -> bool:
-    """Initial version: exclude weekends (Sat/Sun). Extend with JP holidays later."""
+def load_calendar_cache(path: Path) -> dict[str, int]:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        days = data.get("days") or {}
+        return {str(k): int(v) for k, v in days.items() if isinstance(v, (int, float, str)) and str(v).lstrip("-").isdigit()}
+    except Exception:
+        return {}
+
+
+def save_calendar_cache(path: Path, days: dict[str, int], source: str, from_str: str, to_str: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema_version": "1.0.0",
+        "source": source,
+        "range": {"from": from_str, "to": to_str},
+        "updated_at": datetime.now(tz=JST).isoformat(timespec="seconds"),
+        "days": dict(sorted(days.items())),
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def fetch_jquants_calendar(api_key: str, from_date: date, to_date: date) -> dict[str, int]:
+    params = urllib.parse.urlencode({"from": from_date.isoformat(), "to": to_date.isoformat()})
+    url = f"{JQUANTS_CALENDAR_URL}?{params}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "x-api-key": api_key,
+            "User-Agent": USER_AGENT,
+        },
+    )
+
+    last_err: Exception | None = None
+    data: dict[str, Any] | None = None
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_SEC) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"HTTP {resp.status}")
+                data = json.loads(resp.read().decode("utf-8"))
+            break
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError, RuntimeError) as err:
+            last_err = err
+            if attempt < MAX_RETRIES:
+                time.sleep(RETRY_BACKOFF_SEC * attempt)
+
+    if data is None:
+        raise RuntimeError(f"J-Quants calendar fetch failed: {last_err}")
+
+    rows = data.get("calendar") or data.get("data") or []
+    if not isinstance(rows, list):
+        raise RuntimeError("Unexpected J-Quants calendar response shape")
+
+    days: dict[str, int] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        dt_str = str(row.get("Date") or row.get("date") or "").strip()
+        if len(dt_str) == 8 and dt_str.isdigit():
+            dt_str = f"{dt_str[:4]}-{dt_str[4:6]}-{dt_str[6:8]}"
+        hol_raw = row.get("HolidayDivision")
+        if hol_raw is None:
+            hol_raw = row.get("hol_div")
+        if hol_raw is None:
+            hol_raw = row.get("HolDiv")
+        if not dt_str:
+            continue
+        try:
+            days[dt_str] = int(hol_raw)
+        except (TypeError, ValueError):
+            continue
+
+    if not days:
+        raise RuntimeError("Empty J-Quants calendar rows")
+    return days
+
+
+def resolve_trading_calendar(reference_date: date) -> tuple[dict[str, int], str]:
+    cached = load_calendar_cache(CAL_CACHE_PATH)
+    api_key = (os.environ.get("JQUANTS_API_KEY") or "").strip()
+    if not api_key:
+        if cached:
+            return cached, "jquants_v2_cache_no_key"
+        return {}, "weekday_only_v1"
+
+    from_d = reference_date - timedelta(days=30)
+    to_d = reference_date + timedelta(days=120)
+    try:
+        fetched = fetch_jquants_calendar(api_key, from_d, to_d)
+        merged = dict(cached)
+        merged.update(fetched)
+        save_calendar_cache(CAL_CACHE_PATH, merged, "jquants_v2_markets_calendar", from_d.isoformat(), to_d.isoformat())
+        return merged, "jquants_v2_markets_calendar"
+    except Exception as err:
+        print(f"[WARN] J-Quants calendar fallback: {err}", file=sys.stderr)
+        if cached:
+            return cached, "jquants_v2_cache_fallback"
+        return {}, "weekday_only_v1"
+
+
+def is_business_day(d: date, cal_days: dict[str, int]) -> bool:
+    """J-Quants holiday division: 0=non-trading/holiday, 1=trading day, 2=TSE half day. Fallback: Mon-Fri."""
+    div = cal_days.get(d.isoformat())
+    if div is not None:
+        return div in (1, 2)
     return d.weekday() < 5
 
 
-def count_business_days_between(earlier_str: str | None, later_str: str) -> int | None:
+def count_business_days_between(earlier_str: str | None, later_str: str, cal_days: dict[str, int]) -> int | None:
     if not earlier_str:
         return None
     try:
@@ -75,7 +184,7 @@ def count_business_days_between(earlier_str: str | None, later_str: str) -> int 
     days = 0
     cur = earlier + timedelta(days=1)
     while cur <= later:
-        if is_business_day(cur):
+        if is_business_day(cur, cal_days):
             days += 1
         cur += timedelta(days=1)
     return days
@@ -277,9 +386,12 @@ def build_radar_state() -> dict[str, Any]:
 
     valid_dates = sorted(str(w["observed_at"]) for w in watchlist if w.get("observed_at"))
     as_of_date = valid_dates[-1] if valid_dates else datetime.now(tz=JST).strftime("%Y-%m-%d")
+    ref_date = date.fromisoformat(as_of_date)
+
+    cal_days, cal_source = resolve_trading_calendar(ref_date)
 
     for w in watchlist:
-        w["stale_bdays"] = count_business_days_between(w.get("observed_at"), as_of_date)
+        w["stale_bdays"] = count_business_days_between(w.get("observed_at"), as_of_date, cal_days)
 
     regime_info = compute_regime_from_watchlist(watchlist)
 
@@ -296,7 +408,7 @@ def build_radar_state() -> dict[str, Any]:
                 "avg_atr_ratio": regime_info["avg_atr_ratio"],
                 "max_atr_ratio": regime_info["max_atr_ratio"],
             },
-            "stale_calendar": "weekday_only_v1",
+            "stale_calendar": cal_source,
             "total_symbols": len(watchlist),
             "error_count": len(errors),
         },
@@ -317,11 +429,11 @@ def main() -> int:
     meta = payload["meta"]
     print(
         f"Generated {OUTPUT_PATH} | as_of={meta['as_of_date']} | "
-        f"regime={meta['regime']} | symbols={meta['total_symbols']} | errors={meta['error_count']}"
+        f"regime={meta['regime']} | cal={meta['stale_calendar']} | "
+        f"symbols={meta['total_symbols']} | errors={meta['error_count']}"
     )
     return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
-
