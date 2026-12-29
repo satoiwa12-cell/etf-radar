@@ -67,7 +67,11 @@ def load_calendar_cache(path: Path) -> dict[str, int]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         days = data.get("days") or {}
-        return {str(k): int(v) for k, v in days.items() if isinstance(v, (int, float, str)) and str(v).lstrip("-").isdigit()}
+        return {
+            str(k): int(v)
+            for k, v in days.items()
+            if isinstance(v, (int, float, str)) and str(v).lstrip("-").isdigit()
+        }
     except Exception:
         return {}
 
@@ -101,10 +105,24 @@ def fetch_jquants_calendar(api_key: str, from_date: date, to_date: date) -> dict
         try:
             with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_SEC) as resp:
                 if resp.status != 200:
-                    raise RuntimeError(f"HTTP {resp.status}")
+                    body = ""
+                    try:
+                        body = resp.read().decode("utf-8", errors="replace")[:300]
+                    except Exception:
+                        pass
+                    raise RuntimeError(f"HTTP {resp.status} | body={body}")
                 data = json.loads(resp.read().decode("utf-8"))
             break
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError, RuntimeError) as err:
+        except urllib.error.HTTPError as err:
+            body = ""
+            try:
+                body = err.read().decode("utf-8", errors="replace")[:300]
+            except Exception:
+                pass
+            last_err = RuntimeError(f"HTTP {err.code}: {err.reason} | body={body}")
+            if attempt < MAX_RETRIES:
+                time.sleep(RETRY_BACKOFF_SEC * attempt)
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, RuntimeError) as err:
             last_err = err
             if attempt < MAX_RETRIES:
                 time.sleep(RETRY_BACKOFF_SEC * attempt)
