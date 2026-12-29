@@ -1,1 +1,56 @@
+name: Update ETF NAV Snapshots
 
+on:
+  schedule:
+    - cron: "0 11 * * 1-5" # UTC 11:00 = JST 20:00 (Mon-Fri)
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: etf-radar-data-lane
+  cancel-in-progress: false
+
+jobs:
+  update-snapshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch toushin-lib CSV into data/nav_snapshots.json
+        run: python3 scripts/update_nav_snapshots_from_toushin.py
+
+      - name: Verify nav_snapshots.json schema
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          p = Path("data/nav_snapshots.json")
+          doc = json.loads(p.read_text(encoding="utf-8"))
+          assert isinstance(doc.get("entries"), dict), "missing entries dict"
+          print(f"Verified nav_snapshots.json: entries={len(doc['entries'])}")
+          PY
+
+      - name: Commit and push if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/nav_snapshots.json
+          if git diff --staged --quiet; then
+            echo "No snapshot changes"
+            exit 0
+          fi
+          git diff --staged --stat
+          git commit -m "chore(radar): update nav_snapshots.json [skip ci]"
+          git push
