@@ -317,7 +317,7 @@
           (joined.byRole.get("index_bull") || []).some((e) => e.level === "ALERT" || e.level === "WARN");
 
         const evaluations = [];
-        const counts = { A: 0, B: 0, C: 0, stale: 0, low_confidence: 0, regime_capped: 0 };
+        const counts = { A: 0, B: 0, C: 0, stale: 0, low_confidence: 0, nav_missing: 0, regime_capped: 0 };
 
         for (const w of next.watchlist || []) {
           if (w.disabled) continue;
@@ -347,7 +347,11 @@
             : (w.observed_at ? diffBusinessDaysIso(asOfDate, w.observed_at) : null);
           const calDays = w.observed_at ? diffDaysIso(asOfDate, w.observed_at) : null;
           const staleFlag = bdays === null || bdays > thresholds.stale_days_warn;
-          const lowConfidence = atrRatio === null || navGapPct === null;
+
+          const atrMissing = atrRatio === null;
+          const navMissing = navGapPct === null;
+          const navUnverifiedAlert = calCtx.max_level === "ALERT" && navMissing;
+          const lowConfidence = atrMissing || navUnverifiedAlert;
 
           const roleHits = joined.byRole.get(role) || [];
           const calMatches = (roleHits.length ? roleHits : calCtx.items || []).slice(0, 4).map((ev) => ({
@@ -369,9 +373,13 @@
           if (w.source_status === "fallback_prev") {
             reasons.push("取得失敗のため前回データ温存");
           }
+          if (navMissing) {
+            counts.nav_missing += 1;
+            reasons.push(navUnverifiedAlert ? "NAV乖離未取得（ALERT帯のため要確認）" : "NAV乖離未取得（参考外）");
+          }
           if (lowConfidence) {
             counts.low_confidence += 1;
-            reasons.push("ATR比またはNAV乖離が欠損（LOW_CONFIDENCE）");
+            reasons.push(atrMissing ? "ATR比欠損（LOW_CONFIDENCE）" : "ALERT帯かつNAV未取得（LOW_CONFIDENCE）");
           }
           if (isLeveraged) {
             reasons.push("レバ/インバース系：季節性バイアス加点除外（ATR・乖離優先）");
@@ -445,6 +453,9 @@
             atr_ratio: atrRatio,
             nav_gap_pct: navGapPct,
             nav_gap_flag: navGapFlag,
+            atr_missing: atrMissing,
+            nav_missing: navMissing,
+            nav_unverified_alert: navUnverifiedAlert,
             stale_flag: staleFlag,
             low_confidence: lowConfidence,
             regime_cap_applied: regimeCapApplied,
@@ -737,6 +748,11 @@
               body: "イベントウィンドウの判定や、各銘柄の観測日が何営業日古いかを計算する基準日です。",
             },
             {
+              term: "LOW_CONFIDENCE / NAV未取得",
+              lead: "ATR欠損を主とし、NAV未取得は別表示（ALERT帯のみ警戒）",
+              body: "ATR比が欠損している場合はLOW_CONFIDENCEとして扱います。NAV乖離が未取得でも平時は別表示に分離し、ALERT帯と重なったときのみ警戒対象に含めます。",
+            },
+            {
               term: "高ボラ時A→Bキャップ",
               lead: "HighVol_Stress 時に A 判定を B へ抑える安全装置（ON/OFF）",
               body: "相場が荒れている（HighVol_Stress）ときに、A判定をBへ制限して監視過多や過大なリスクテイクを抑えるトグルです。",
@@ -785,6 +801,7 @@
           .rd-A { background:rgba(34,197,94,.16); color:#86efac; border-color:#4ade80; }
           .rd-B { background:rgba(56,189,248,.16); color:#7dd3fc; border-color:#38bdf8; }
           .rd-C { background:rgba(244,63,94,.16); color:#fda4af; border-color:#fb7185; }
+          .rd-note { background:rgba(148,163,184,.14); color:#cbd5e1; border-color:#64748b; }
           .rd-item { border:1px solid var(--bd); background:var(--elev); border-radius:12px; padding:12px; margin-bottom:8px; }
           .rd-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:8px; }
           @media (min-width:680px) { .rd-grid { grid-template-columns:repeat(5,minmax(0,1fr)); } }
@@ -865,6 +882,7 @@
         let banner = bootSourceInfo ? { type: bootSourceInfo.type, msg: bootSourceInfo.msg } : null;
         let transferJson = "";
         let calendarJsonInput = "";
+        let lastCounts = { A: 0, B: 0, C: 0, stale: 0, low_confidence: 0, nav_missing: 0, regime_capped: 0 };
 
         const styleId = "rd-ui-styles";
         if (typeof document !== "undefined" && !document.getElementById(styleId)) {
@@ -884,6 +902,7 @@
             regime: radarState.meta?.regime ?? null,
           });
           radarState = res.state;
+          lastCounts = res.summary_counts || lastCounts;
           if (persist) storage.saveState(radarState);
           if (res.warnings.length && !banner) setBanner("warn", res.warnings.join(" / "));
         }
@@ -1001,6 +1020,9 @@
                 <label class="rd-sub"><input type="checkbox" id="rd-regime-cap" ${regimeCapEnabled ? "checked" : ""} /> 高ボラ時A→Bキャップ</label>
                 <span class="rd-sub">Source: <strong>${esc(sourceLabel)}</strong> / Zone: <strong>${esc(radarState.meta?.calendar_week_zone || "-")}</strong> / 最高警戒: <strong>${esc(radarState.meta?.calendar_max_level || "-")}</strong> / Regime: <strong>${esc(radarState.meta?.regime || "-")}</strong></span>
               </div>
+              <div class="rd-row" style="margin-top:6px;">
+                <span class="rd-sub">LOW_CONFIDENCE: <strong>${lastCounts.low_confidence}</strong> / NAV未取得: <strong>${lastCounts.nav_missing}</strong> / 鮮度警告: <strong>${lastCounts.stale}</strong></span>
+              </div>
               ${banner ? `<div class="rd-banner ${esc(banner.type)}">${esc(banner.msg)}</div>` : ""}
               <div class="rd-kpis">
                 <button type="button" class="rd-kpi ${filterStance === "A" ? "is-active" : ""}" data-filter="A"><span class="rd-badge rd-A">A: 監視優先</span> <strong>${counts.A}</strong></button>
@@ -1023,6 +1045,7 @@
                     <div class="rd-row" style="justify-content:space-between;">
                       <div>
                         <span class="rd-badge rd-${esc(ev.stance)}">${esc(ev.stance)}</span>
+                        ${ev.low_confidence ? '<span class="rd-badge rd-C">LOW_CONF</span>' : (ev.nav_missing ? '<span class="rd-badge rd-note">NAV未取得</span>' : '')}
                         <strong>${esc(ev.ticker)} ${esc(ev.name)}</strong>
                         <span class="rd-sub">(${esc(ev.role)} / ${esc(ev.leverage_type)} / ${esc(ev.group || "core_etf")})</span>
                       </div>
@@ -1258,7 +1281,6 @@
 
         render();
 
-        // 静的JSON取得に失敗し、GAS URLが設定済みの場合のみセッション内1回だけ自動フォールバック
         if (bootSourceInfo?.shouldFallbackGas && gasUrl) {
           const fallbackKey = "radar_gas_autofallback_done";
           if (!sessionStorage.getItem(fallbackKey)) {
@@ -1375,4 +1397,3 @@
   </script>
 </body>
 </html>
-
