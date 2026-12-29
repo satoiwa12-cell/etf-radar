@@ -23,7 +23,7 @@
     {
       "ticker": "2644",
       "yf": "2644.T",
-      "name": "Global X 日本株式 高配当 ETF",
+      "name": "グローバルＸ 半導体関連-日本株式 ETF",
       "role": "defensive",
       "leverage_type": "spot_1x",
       "group": "core_etf",
@@ -67,7 +67,7 @@
     {
       "ticker": "2243",
       "yf": "2243.T",
-      "name": "Global X 日経225 カバード・コール",
+      "name": "グローバルＸ 半導体 ETF",
       "role": "defensive",
       "leverage_type": "spot_1x",
       "group": "core_etf",
