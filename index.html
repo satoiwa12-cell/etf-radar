@@ -1,1 +1,1378 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ETF×セクター 需給・乖離レーダー（Alert-Only）</title>
+</head>
+<body>
+  <div id="app"></div>
+  <pre id="boot-error" style="display:none;color:#fda4af;background:#2a0d16;border:1px solid #fb7185;border-radius:10px;padding:12px;margin:12px;font-size:12px;white-space:pre-wrap;"></pre>
+
+  <script type="module">
+    const appEl = document.getElementById("app");
+    const errEl = document.getElementById("boot-error");
+
+    function showBootError(label, err) {
+      errEl.style.display = "block";
+      errEl.textContent = `[${label}]\n${err?.stack || err?.message || String(err)}`;
+    }
+
+    window.addEventListener("error", (e) => showBootError("window.error", e.error || e.message));
+    window.addEventListener("unhandledrejection", (e) => showBootError("unhandledrejection", e.reason));
+
+    // =========================================================================
+    // 1. RadarCoreMod (validation, calendar join, deterministic A/B/C scoring)
+    // =========================================================================
+    const RadarCoreMod = (() => {
+      const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+      const LEVEL_RANK = Object.freeze({ INFO: 1, WARN: 2, ALERT: 3 });
+      const FLOW_FLAGS = Object.freeze(["dividend_ex", "rebalance", "rollover", "closing_flow"]);
+      const ROLES = Object.freeze([
+        "index_bull",
+        "index_bear",
+        "hedge_commodity",
+        "defensive",
+        "real_estate",
+        "sector_cycle",
+      ]);
+      const LEVERAGE_TYPES = Object.freeze(["spot_1x", "leveraged_2x", "inverse_2x"]);
+      const REGIME_VALUES = new Set(["Trend_Calm", "Range_Chop", "HighVol_Stress"]);
+
+      function deepClone(v) {
+        if (typeof structuredClone === "function") {
+          try {
+            return structuredClone(v);
+          } catch {
+            // fallback
+          }
+        }
+        return JSON.parse(JSON.stringify(v));
+      }
+
+      function parseIsoDateUtc(dateStr) {
+        if (!DATE_RE.test(dateStr || "")) return null;
+        const [y, m, d] = dateStr.split("-").map(Number);
+        const dt = new Date(Date.UTC(y, m - 1, d));
+        if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+        return dt;
+      }
+
+      function formatIsoDateUtc(dt) {
+        return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(dt.getUTCDate()).padStart(2, "0")}`;
+      }
+
+      function addDaysIso(dateStr, offsetDays) {
+        const dt = parseIsoDateUtc(dateStr);
+        if (!dt) return null;
+        dt.setUTCDate(dt.getUTCDate() + Number(offsetDays || 0));
+        return formatIsoDateUtc(dt);
+      }
+
+      function diffDaysIso(laterDate, earlierDate) {
+        const a = parseIsoDateUtc(laterDate);
+        const b = parseIsoDateUtc(earlierDate);
+        if (!a || !b) return null;
+        return Math.round((a.getTime() - b.getTime()) / 86400000);
+      }
+
+      function isWeekdayUtc(dt) {
+        const dow = dt.getUTCDay();
+        return dow !== 0 && dow !== 6;
+      }
+
+      function diffBusinessDaysIso(laterDate, earlierDate) {
+        const a = parseIsoDateUtc(laterDate);
+        const b = parseIsoDateUtc(earlierDate);
+        if (!a || !b) return null;
+        if (b.getTime() >= a.getTime()) return 0;
+        let count = 0;
+        const cur = new Date(b.getTime());
+        cur.setUTCDate(cur.getUTCDate() + 1);
+        while (cur.getTime() <= a.getTime()) {
+          if (isWeekdayUtc(cur)) count += 1;
+          cur.setUTCDate(cur.getUTCDate() + 1);
+        }
+        return count;
+      }
+
+      function getWeekKeyMonday(dateStr) {
+        const dt = parseIsoDateUtc(dateStr);
+        if (!dt) return null;
+        const dow = dt.getUTCDay();
+        const diff = dow === 0 ? -6 : 1 - dow;
+        dt.setUTCDate(dt.getUTCDate() + diff);
+        return formatIsoDateUtc(dt);
+      }
+
+      function maxLevel(levels) {
+        let best = null;
+        for (const lv of levels || []) {
+          if (!LEVEL_RANK[lv]) continue;
+          if (!best || LEVEL_RANK[lv] > LEVEL_RANK[best]) best = lv;
+        }
+        return best;
+      }
+
+      function isExpired(item, asOfDate) {
+        if (!item?.expires_on || !asOfDate) return false;
+        if (!DATE_RE.test(item.expires_on) || !DATE_RE.test(asOfDate)) return false;
+        return item.expires_on < asOfDate;
+      }
+
+      function normalizeWindow(win) {
+        if (!Array.isArray(win) || win.length !== 2) return [0, 0];
+        const a = Number(win[0]);
+        const b = Number(win[1]);
+        if (!Number.isFinite(a) || !Number.isFinite(b)) return [0, 0];
+        return a <= b ? [a, b] : [b, a];
+      }
+
+      function isDateInWindow(targetDate, anchorDate, win) {
+        const [sOff, eOff] = normalizeWindow(win);
+        const s = addDaysIso(anchorDate, sOff);
+        const e = addDaysIso(anchorDate, eOff);
+        if (!s || !e) return targetDate === anchorDate;
+        return targetDate >= s && targetDate <= e;
+      }
+
+      function defaultZoneByDay(day) {
+        if (day <= 7) return "W1_OPEN_NFP";
+        if (day <= 14) return "W2_SQ_CPI";
+        if (day <= 21) return "W3_CENTRAL";
+        return "W4_CLOSE_DIV";
+      }
+
+      function extractDayCalendarContext(calendarState, asOfDate, includeExpired = false) {
+        const dt = parseIsoDateUtc(asOfDate);
+        if (!calendarState || typeof calendarState !== "object" || !dt) {
+          return { as_of_date: asOfDate || "", week_zone: null, max_level: null, items: [], warnings: ["calendar state missing or invalid as_of_date"] };
+        }
+        const year = dt.getUTCFullYear();
+        const month = dt.getUTCMonth() + 1;
+        const day = dt.getUTCDate();
+        const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+        const disabledIds = new Set(Array.isArray(calendarState.disabled_ids) ? calendarState.disabled_ids : []);
+        for (const key of ["l1_base", "l2_calendar", "l3_overlays"]) {
+          for (const it of calendarState[key] || []) {
+            if (it?.disabled && it?.id) disabledIds.add(it.id);
+          }
+        }
+
+        const activeL1 = (calendarState.l1_base || []).filter((x) => !disabledIds.has(x.id));
+        const activeL2 = (calendarState.l2_calendar || []).filter((x) => !disabledIds.has(x.id));
+        const activeL3 = (calendarState.l3_overlays || []).filter((x) => {
+          if (x.action === "DISABLE") return false;
+          if (disabledIds.has(x.id)) return false;
+          if (!includeExpired && isExpired(x, asOfDate)) return false;
+          return true;
+        });
+
+        const weekZoneByKey = new Map();
+        for (const ev of [...activeL2, ...activeL3]) {
+          if (!ev.date || !ev.week_zone) continue;
+          const wk = getWeekKeyMonday(ev.date);
+          if (wk && !weekZoneByKey.has(wk)) weekZoneByKey.set(wk, ev.week_zone);
+        }
+
+        const wk = getWeekKeyMonday(asOfDate);
+        const weekZone = weekZoneByKey.get(wk) || defaultZoneByDay(day);
+        const items = [];
+
+        for (const ev of activeL1) {
+          if (ev.month === month && ev.week_zone === weekZone) {
+            items.push({ ...deepClone(ev), source_layer: "L1", date: asOfDate, is_window_hit: false });
+          }
+        }
+        for (const ev of activeL2) {
+          if (!ev.date) continue;
+          if (ev.date === asOfDate) {
+            items.push({ ...deepClone(ev), source_layer: "L2", is_window_hit: false });
+          } else if (ev.window && isDateInWindow(asOfDate, ev.date, ev.window)) {
+            items.push({ ...deepClone(ev), source_layer: "L2", anchor_date: ev.date, date: asOfDate, is_window_hit: true });
+          }
+        }
+        for (const ev of activeL3) {
+          if (ev.date) {
+            if (ev.date === asOfDate) {
+              items.push({ ...deepClone(ev), source_layer: "L3", is_window_hit: false });
+            } else if (ev.window && isDateInWindow(asOfDate, ev.date, ev.window)) {
+              items.push({ ...deepClone(ev), source_layer: "L3", anchor_date: ev.date, date: asOfDate, is_window_hit: true });
+            }
+          } else if (ev.month === month && ev.week_zone === weekZone) {
+            items.push({ ...deepClone(ev), source_layer: "L3", date: asOfDate, is_window_hit: false });
+          }
+        }
+
+        const warnings = [];
+        if (day > daysInMonth) warnings.push("day out of month range");
+        return {
+          as_of_date: asOfDate,
+          week_zone: weekZone,
+          max_level: maxLevel(items.map((i) => i.level)),
+          items,
+          warnings,
+        };
+      }
+
+      function joinCalendarEvents(calendarState, asOfDate, includeExpired = false) {
+        const ctx = extractDayCalendarContext(calendarState, asOfDate, includeExpired);
+        const map = new Map();
+        const roleKeywords = {
+          index_bull: ["sq", "メジャーsq", "msq", "nisa", "リバランス", "配当再投資", "fomc", "cpi", "nfp"],
+          index_bear: ["sq", "メジャーsq", "msq", "fomc", "boj", "cpi", "nfp", "地政学", "権利落ち"],
+          hedge_commodity: ["fomc", "cpi", "地政学", "コモディティ", "金", "原油", "限月交代"],
+          defensive: ["boj", "fomc", "配当再投資", "決算ピーク"],
+          real_estate: ["boj", "fomc", "分配落ち", "reit", "金利"],
+          sector_cycle: ["決算ピーク", "リバランス", "権利落ち", "sq"],
+        };
+
+        for (const role of ROLES) {
+          const kws = roleKeywords[role] || [];
+          const hits = (ctx.items || []).filter((ev) => {
+            const hay = [ev.id, ev.note, ev.reason, ...(Array.isArray(ev.tags) ? ev.tags : [])].join(" ").toLowerCase();
+            return kws.some((k) => hay.includes(k));
+          });
+          map.set(role, hits);
+        }
+        return { context: ctx, byRole: map };
+      }
+
+      function validateRadarState(state) {
+        const errors = [];
+        const warnings = [];
+        if (!state || typeof state !== "object") {
+          return { ok: false, errors: ["state must be an object"], warnings };
+        }
+        if (state.mode !== "radar_alert_only") {
+          errors.push("mode must be 'radar_alert_only'");
+        }
+        if (!Array.isArray(state.watchlist)) {
+          errors.push("watchlist must be an array");
+        } else {
+          const seen = new Set();
+          state.watchlist.forEach((w, idx) => {
+            if (!w || typeof w !== "object") {
+              errors.push(`watchlist[${idx}]: must be an object`);
+              return;
+            }
+            const t = String(w.ticker || "").trim();
+            if (!t) errors.push(`watchlist[${idx}]: missing ticker`);
+            else if (seen.has(t)) errors.push(`duplicate ticker: ${t}`);
+            else seen.add(t);
+
+            if (w.role && !ROLES.includes(w.role)) warnings.push(`${t || idx}: unknown role ${w.role}`);
+            if (w.leverage_type && !LEVERAGE_TYPES.includes(w.leverage_type)) {
+              warnings.push(`${t || idx}: unknown leverage_type ${w.leverage_type}`);
+            }
+            if (w.observed_at && !parseIsoDateUtc(w.observed_at)) {
+              errors.push(`${t || idx}: invalid observed_at ${w.observed_at}`);
+            }
+            for (const numKey of ["atr_recent", "atr_20d", "nav_gap_pct", "nav_gap_threshold_pct"]) {
+              if (w[numKey] !== null && w[numKey] !== undefined && w[numKey] !== "") {
+                const n = Number(w[numKey]);
+                if (!Number.isFinite(n)) errors.push(`${t || idx}: non-finite ${numKey}`);
+              }
+            }
+          });
+        }
+        return { ok: errors.length === 0, errors, warnings };
+      }
+
+      function toFiniteOrNull(v) {
+        if (v === null || v === undefined || v === "") return null;
+        const n = Number(v);
+        return Number.isFinite(n) ? n : null;
+      }
+
+      function setLeadReason(reasons, leadText) {
+        if (reasons.length > 0 && /^[ABC]判定：/.test(reasons[0])) {
+          reasons[0] = leadText;
+        } else {
+          reasons.unshift(leadText);
+        }
+      }
+
+      function evaluateRadar(radarState, calendarState, options = {}) {
+        const next = deepClone(radarState);
+        const asOfDate = options.asOfDate || next.meta?.as_of_date || new Date().toISOString().slice(0, 10);
+        const includeExpired = Boolean(options.includeExpired);
+        const regimeCapEnabled = options.regimeCapEnabled !== false;
+        const rawRegime = options.regime ?? next.meta?.regime ?? null;
+        const effectiveRegime = REGIME_VALUES.has(rawRegime) ? rawRegime : null;
+
+        const thresholds = {
+          atr_high_ratio: Number(next.thresholds?.atr_high_ratio ?? 1.5),
+          atr_elevated_ratio: Number(next.thresholds?.atr_elevated_ratio ?? 1.2),
+          stale_days_warn: Number(next.thresholds?.stale_days_warn ?? 1),
+        };
+
+        const joined = joinCalendarEvents(calendarState, asOfDate, includeExpired);
+        const calCtx = joined.context;
+        const warnings = [...(calCtx.warnings || [])];
+
+        const indexHasAlertOrWarn =
+          calCtx.max_level === "ALERT" ||
+          calCtx.max_level === "WARN" ||
+          (joined.byRole.get("index_bull") || []).some((e) => e.level === "ALERT" || e.level === "WARN");
+
+        const evaluations = [];
+        const counts = { A: 0, B: 0, C: 0, stale: 0, low_confidence: 0, regime_capped: 0 };
+
+        for (const w of next.watchlist || []) {
+          if (w.disabled) continue;
+          const ticker = String(w.ticker || "").trim();
+          const role = ROLES.includes(w.role) ? w.role : "sector_cycle";
+          const levType = LEVERAGE_TYPES.includes(w.leverage_type) ? w.leverage_type : "spot_1x";
+          const isLeveraged = levType === "leveraged_2x" || levType === "inverse_2x";
+
+          const atrRecent = toFiniteOrNull(w.atr_recent);
+          const atr20d = toFiniteOrNull(w.atr_20d);
+          const atrRatio = atrRecent !== null && atr20d !== null && atr20d > 0
+            ? Number((atrRecent / atr20d).toFixed(2))
+            : null;
+
+          const navGapPct = toFiniteOrNull(w.nav_gap_pct);
+          const navGapThreshold = toFiniteOrNull(w.nav_gap_threshold_pct) ?? 1.0;
+          const navGapFlag = navGapPct !== null && Math.abs(navGapPct) >= navGapThreshold;
+
+          const flowFlags = Array.isArray(w.flow_flags)
+            ? w.flow_flags.filter((f) => FLOW_FLAGS.includes(f))
+            : [];
+          const flowScore = Math.min(3, flowFlags.length);
+
+          const hasServerBdays = typeof w.stale_bdays === "number" && Number.isFinite(w.stale_bdays);
+          const bdays = hasServerBdays
+            ? w.stale_bdays
+            : (w.observed_at ? diffBusinessDaysIso(asOfDate, w.observed_at) : null);
+          const calDays = w.observed_at ? diffDaysIso(asOfDate, w.observed_at) : null;
+          const staleFlag = bdays === null || bdays > thresholds.stale_days_warn;
+          const lowConfidence = atrRatio === null || navGapPct === null;
+
+          const roleHits = joined.byRole.get(role) || [];
+          const calMatches = (roleHits.length ? roleHits : calCtx.items || []).slice(0, 4).map((ev) => ({
+            event_id: ev.id,
+            source_layer: ev.source_layer,
+            level: ev.level,
+            is_window_hit: Boolean(ev.is_window_hit),
+            tags: ev.tags || [],
+          }));
+          const hasWindowHit = calMatches.some((m) => m.is_window_hit);
+
+          const reasons = [];
+          if (staleFlag) {
+            counts.stale += 1;
+            reasons.push(bdays === null ? "観測日未設定" : `観測日が${bdays}営業日経過（鮮度警告）`);
+          } else if (calDays !== null && calDays > 0) {
+            reasons.push(`暦日${calDays}日差（営業日${bdays}日・許容内）`);
+          }
+          if (w.source_status === "fallback_prev") {
+            reasons.push("取得失敗のため前回データ温存");
+          }
+          if (lowConfidence) {
+            counts.low_confidence += 1;
+            reasons.push("ATR比またはNAV乖離が欠損（LOW_CONFIDENCE）");
+          }
+          if (isLeveraged) {
+            reasons.push("レバ/インバース系：季節性バイアス加点除外（ATR・乖離優先）");
+          }
+          if (flowScore > 0) {
+            reasons.push(`需給歪みスコア ${flowScore}/3 (${flowFlags.join(", ")})`);
+          }
+          if (atrRatio !== null && atrRatio >= thresholds.atr_elevated_ratio) {
+            reasons.push(`ATR比 ${atrRatio}x（ボラ拡大）`);
+          }
+          if (navGapFlag) {
+            reasons.push(`NAV乖離 ${navGapPct}%（閾値 ${navGapThreshold}% 超）`);
+          }
+          if (calCtx.max_level) {
+            reasons.push(`カレンダー最高警戒 ${calCtx.max_level}${hasWindowHit ? " / WINDOW" : ""}`);
+          }
+
+          let stance = "A";
+          const severeAlertConflict =
+            calCtx.max_level === "ALERT" &&
+            hasWindowHit &&
+            (navGapFlag || (atrRatio !== null && atrRatio >= thresholds.atr_high_ratio));
+
+          if (severeAlertConflict || (lowConfidence && calCtx.max_level === "ALERT") || (isLeveraged && navGapFlag && atrRatio !== null && atrRatio >= thresholds.atr_high_ratio)) {
+            stance = "C";
+            reasons.unshift("C判定：警戒衝突・乖離/ATR超過のため見送り・縮小寄り");
+          } else if (
+            (role === "hedge_commodity" || role === "defensive" || role === "real_estate") &&
+            indexHasAlertOrWarn &&
+            !navGapFlag
+          ) {
+            stance = "B";
+            reasons.unshift("B判定：指数系WARN/ALERT帯のヘッジ・代替監視");
+          } else if (flowScore >= 2 || (atrRatio !== null && atrRatio >= thresholds.atr_high_ratio) || staleFlag) {
+            stance = "C";
+            reasons.unshift("C判定：需給歪み/ボラ過熱/鮮度切れのため保守側");
+          } else {
+            reasons.unshift("A判定：環境適合・監視優先");
+          }
+
+          if (navGapFlag && stance !== "C") {
+            stance = "C";
+            setLeadReason(reasons, "C判定：NAV乖離が閾値超過のため見送り・縮小寄り");
+          }
+
+          if (levType === "inverse_2x" && stance === "A") {
+            stance = "B";
+            setLeadReason(reasons, "B判定：inverse_2x はA上限をBに制限");
+          }
+
+          let regimeCapApplied = false;
+          if (regimeCapEnabled && effectiveRegime === "HighVol_Stress" && stance === "A") {
+            stance = "B";
+            regimeCapApplied = true;
+            counts.regime_capped += 1;
+            setLeadReason(reasons, "B判定：HighVol_Stress レジーム上限キャップ（A→B）");
+          }
+
+          counts[stance] += 1;
+          evaluations.push({
+            ticker,
+            name: w.name || ticker,
+            role,
+            leverage_type: levType,
+            group: w.group || "core_etf",
+            source_status: w.source_status || "manual",
+            observed_at: w.observed_at || "",
+            stale_bdays: bdays,
+            stance,
+            flow_distortion_score: flowScore,
+            atr_ratio: atrRatio,
+            nav_gap_pct: navGapPct,
+            nav_gap_flag: navGapFlag,
+            stale_flag: staleFlag,
+            low_confidence: lowConfidence,
+            regime_cap_applied: regimeCapApplied,
+            calendar_matches: calMatches,
+            reasons,
+          });
+        }
+
+        next.meta = {
+          ...(next.meta || {}),
+          as_of_date: asOfDate,
+          calendar_week_zone: calCtx.week_zone,
+          calendar_max_level: calCtx.max_level,
+          regime: effectiveRegime ?? next.meta?.regime ?? null,
+          regime_cap_enabled: regimeCapEnabled,
+          updated_at: new Date().toISOString(),
+        };
+        next.evaluations = evaluations;
+
+        return { state: next, summary_counts: counts, warnings };
+      }
+
+      return {
+        FLOW_FLAGS,
+        ROLES,
+        LEVERAGE_TYPES,
+        REGIME_VALUES,
+        deepClone,
+        maxLevel,
+        diffBusinessDaysIso,
+        extractDayCalendarContext,
+        joinCalendarEvents,
+        validateRadarState,
+        evaluateRadar,
+      };
+    })();
+
+    // =========================================================================
+    // 2. RadarIOMod (JSON backup / import / calendar state parse)
+    // =========================================================================
+    const RadarIOMod = (() => {
+      function exportRadarJson(state, options = {}) {
+        const payload = {
+          exported_at: new Date().toISOString(),
+          schema_version: state?.schema_version || "1.0.0",
+          state: RadarCoreMod.deepClone(state),
+        };
+        if (options.snapshots) payload.snapshots = RadarCoreMod.deepClone(options.snapshots);
+        return { ok: true, json: JSON.stringify(payload, null, 2), payload };
+      }
+
+      function importRadarJson(rawText) {
+        if (typeof rawText !== "string" || !rawText.trim()) {
+          return { ok: false, error: "empty JSON input" };
+        }
+        let parsed;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch (e) {
+          return { ok: false, error: `JSON parse error: ${e.message}` };
+        }
+        const candidate = parsed && typeof parsed === "object" && parsed.state ? parsed.state : parsed;
+        const v = RadarCoreMod.validateRadarState(candidate);
+        if (!v.ok) {
+          return { ok: false, error: `radar state invalid: ${v.errors.join(", ")}` };
+        }
+        return {
+          ok: true,
+          state: RadarCoreMod.deepClone(candidate),
+          snapshots: Array.isArray(parsed?.snapshots) ? parsed.snapshots : null,
+        };
+      }
+
+      function parseCalendarJson(rawText) {
+        if (typeof rawText !== "string" || !rawText.trim()) {
+          return { ok: false, error: "empty calendar JSON" };
+        }
+        let parsed;
+        try {
+          parsed = JSON.parse(rawText);
+        } catch (e) {
+          return { ok: false, error: `calendar JSON parse error: ${e.message}` };
+        }
+        const calState = parsed && typeof parsed === "object" && parsed.state ? parsed.state : parsed;
+        if (!calState || typeof calState !== "object" || calState.mode !== "alert_only") {
+          return { ok: false, error: "mode must be 'alert_only'" };
+        }
+        return { ok: true, calendarState: RadarCoreMod.deepClone(calState) };
+      }
+
+      return { exportRadarJson, importRadarJson, parseCalendarJson };
+    })();
+
+    // =========================================================================
+    // 3. RadarStorageMod (localStorage, snapshots, rollback, gas url, regime cap)
+    // =========================================================================
+    const RadarStorageMod = (() => {
+      const STORAGE_KEYS = Object.freeze({
+        STATE: "calendar_radar.state.v1",
+        SNAPSHOTS: "calendar_radar.snapshots.v1",
+        CALENDAR: "calendar_radar.calendar_ref.v1",
+        GAS_URL: "calendar_radar.gas_url.v1",
+        REGIME_CAP: "calendar_radar.regime_cap.v1",
+      });
+      const MAX_SNAPSHOTS = 10;
+
+      function readJsonSafe(storage, key, fallback) {
+        const raw = storage.getItem(key);
+        if (!raw) return { ok: true, value: fallback, missing: true };
+        try {
+          return { ok: true, value: JSON.parse(raw), missing: false };
+        } catch (e) {
+          return { ok: false, error: `parse failed (${key}): ${e.message}` };
+        }
+      }
+
+      function writeJsonSafe(storage, key, value) {
+        try {
+          storage.setItem(key, JSON.stringify(value));
+          return { ok: true };
+        } catch (e) {
+          return { ok: false, error: `write failed (${key}): ${e.message}` };
+        }
+      }
+
+      function createRadarStorage(options = {}) {
+        const storage = options.storage || globalThis.localStorage;
+        const maxSnapshots = Math.max(1, Number(options.maxSnapshots) || MAX_SNAPSHOTS);
+        const validateFn = options.validateState || RadarCoreMod.validateRadarState;
+
+        function loadState() {
+          const res = readJsonSafe(storage, STORAGE_KEYS.STATE, null);
+          if (!res.ok) return { ok: false, state: null, error: res.error };
+          if (res.missing || !res.value) return { ok: true, state: null, missing: true };
+          const v = validateFn(res.value);
+          if (!v.ok) return { ok: false, state: null, error: v.errors.join(", ") };
+          return { ok: true, state: RadarCoreMod.deepClone(res.value) };
+        }
+
+        function saveState(nextState) {
+          const v = validateFn(nextState);
+          if (!v.ok) return { ok: false, error: v.errors.join(", ") };
+          const cloned = RadarCoreMod.deepClone(nextState);
+          const w = writeJsonSafe(storage, STORAGE_KEYS.STATE, cloned);
+          if (!w.ok) return w;
+          return { ok: true, state: cloned };
+        }
+
+        function listSnapshots() {
+          const res = readJsonSafe(storage, STORAGE_KEYS.SNAPSHOTS, []);
+          if (!res.ok) return { ok: false, snapshots: [], error: res.error };
+          return { ok: true, snapshots: Array.isArray(res.value) ? res.value : [] };
+        }
+
+        function saveSnapshot(state, label = "manual", reason = "") {
+          const v = validateFn(state);
+          if (!v.ok) return { ok: false, error: `snapshot blocked (invalid state): ${v.errors.join(", ")}` };
+          const cur = listSnapshots();
+          if (!cur.ok) return cur;
+          const snap = {
+            id: `rsnap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            created_at: new Date().toISOString(),
+            label,
+            reason,
+            state: RadarCoreMod.deepClone(state),
+          };
+          const next = [snap, ...cur.snapshots].slice(0, maxSnapshots);
+          const w = writeJsonSafe(storage, STORAGE_KEYS.SNAPSHOTS, next);
+          if (!w.ok) return w;
+          return { ok: true, snapshot: snap };
+        }
+
+        function commitWithSnapshot(currentState, nextState, label = "update", reason = "") {
+          const snap = saveSnapshot(currentState, label, reason);
+          if (!snap.ok) return snap;
+          const saved = saveState(nextState);
+          if (!saved.ok) return saved;
+          return { ok: true, state: saved.state, snapshot: snap.snapshot };
+        }
+
+        function rollbackToSnapshot(snapshotId, currentFallback = null) {
+          const cur = listSnapshots();
+          if (!cur.ok) return cur;
+          const target = cur.snapshots.find((s) => s.id === snapshotId);
+          if (!target?.state) return { ok: false, error: `snapshot not found: ${snapshotId}` };
+          if (currentFallback) saveSnapshot(currentFallback, "pre_rollback", `to ${snapshotId}`);
+          const saved = saveState(target.state);
+          if (!saved.ok) return saved;
+          return { ok: true, state: saved.state, restored: target };
+        }
+
+        function loadCalendarRef() {
+          const res = readJsonSafe(storage, STORAGE_KEYS.CALENDAR, null);
+          if (!res.ok || res.missing) return null;
+          return res.value;
+        }
+
+        function saveCalendarRef(calState) {
+          return writeJsonSafe(storage, STORAGE_KEYS.CALENDAR, RadarCoreMod.deepClone(calState));
+        }
+
+        function restoreSnapshots(snaps) {
+          if (!Array.isArray(snaps)) return;
+          const valid = snaps.filter((s) => s?.state && validateFn(s.state).ok).slice(0, maxSnapshots);
+          writeJsonSafe(storage, STORAGE_KEYS.SNAPSHOTS, valid);
+        }
+
+        function loadGasUrl() {
+          return storage.getItem(STORAGE_KEYS.GAS_URL) || "";
+        }
+
+        function saveGasUrl(url) {
+          storage.setItem(STORAGE_KEYS.GAS_URL, String(url || "").trim());
+        }
+
+        function loadRegimeCap(defaultValue = true) {
+          const raw = storage.getItem(STORAGE_KEYS.REGIME_CAP);
+          if (raw === null || raw === "") return Boolean(defaultValue);
+          if (raw === "true" || raw === "1") return true;
+          if (raw === "false" || raw === "0") return false;
+          return Boolean(defaultValue);
+        }
+
+        function saveRegimeCap(enabled) {
+          storage.setItem(STORAGE_KEYS.REGIME_CAP, enabled ? "true" : "false");
+        }
+
+        return {
+          maxSnapshots,
+          loadState,
+          saveState,
+          listSnapshots,
+          saveSnapshot,
+          commitWithSnapshot,
+          rollbackToSnapshot,
+          loadCalendarRef,
+          saveCalendarRef,
+          restoreSnapshots,
+          loadGasUrl,
+          saveGasUrl,
+          loadRegimeCap,
+          saveRegimeCap,
+        };
+      }
+
+      return { STORAGE_KEYS, MAX_SNAPSHOTS, createRadarStorage };
+    })();
+
+    // =========================================================================
+    // 4. RadarUIMod (A/B/C radar, glossary tab, manual edit, calendar ref, GAS)
+    // =========================================================================
+    const RadarUIMod = (() => {
+      const GLOSSARY_SECTIONS = Object.freeze([
+        {
+          id: "stance",
+          title: "1. 判定ランク・集計（A / B / C / すべて表示）",
+          summary: "銘柄ごとの監視優先度と、画面上部の件数カードの見方です。",
+          items: [
+            {
+              term: "A: 監視優先",
+              badge: "A",
+              lead: "環境適合・需給バランス良好の優先監視枠",
+              body: "地合い、需給歪み、ボラティリティ、データ鮮度のいずれも許容範囲内にある状態です。エントリー候補や優先チェック対象として扱います。",
+              tip: "理由欄に「A判定：環境適合・監視優先」とあるか確認し、実際の注文は証券アプリ側の板・チャートの最終確認後に行います。",
+            },
+            {
+              term: "B: ヘッジ/代替",
+              badge: "B",
+              lead: "防御・代替監視、または上限キャップ適用後の枠",
+              body: "指数側の警戒帯（WARN/ALERT）で分散・防御を意識する枠、または逆2倍の上限ガードや高ボラ時キャップによってAから抑えられた枠です。",
+              tip: "新規の攻めよりも、既存ポジションのヘッジやサイズを抑えた代替監視として扱うのが基本です。",
+            },
+            {
+              term: "C: 見送り/縮小",
+              badge: "C",
+              lead: "乖離超過・ボラ過熱・鮮度切れ・警戒衝突による保守側",
+              body: "需給イベントの重なり、ATRの急拡大、観測日の古さ、NAV乖離の閾値超過、あるいは警戒衝突などにより、新規見送りやポジション縮小・撤退寄りに分類された状態です。",
+              tip: "まずは「数値の異常（乖離・ATR）」なのか「未更新（鮮度警告）」なのかを切り分けてから判断します。",
+            },
+          ],
+        },
+        {
+          id: "controls",
+          title: "2. 画面上部のコントロール・相場状況",
+          summary: "基準日・表示フィルタ・キャップ設定・週次コンテキストの定義です。",
+          items: [
+            {
+              term: "基準日（as_of_date）",
+              lead: "カレンダー結合と「観測日からの経過営業日数」の起点",
+              body: "イベントウィンドウの判定や、各銘柄の観測日が何営業日古いかを計算する基準日です。",
+            },
+            {
+              term: "高ボラ時A→Bキャップ",
+              lead: "HighVol_Stress 時に A 判定を B へ抑える安全装置（ON/OFF）",
+              body: "相場が荒れている（HighVol_Stress）ときに、A判定をBへ制限して監視過多や過大なリスクテイクを抑えるトグルです。",
+            },
+          ],
+        },
+      ]);
+
+      function esc(v) {
+        return String(v ?? "")
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;");
+      }
+
+      function styles() {
+        return `
+          .rd-app {
+            --bg:#0b101b; --surf:#121a2a; --elev:#182235; --muted:#0f1624;
+            --bd:#24324a; --bd2:#3b4f72; --fg:#f1f5f9; --sub:#94a3b8; --acc:#38bdf8;
+            font-family:"Inter","Noto Sans JP",system-ui,sans-serif; color:var(--fg);
+            background:radial-gradient(circle at top,#152036 0%,var(--bg) 58%);
+            max-width:960px; margin:0 auto; padding:12px; border-radius:16px; line-height:1.5;
+          }
+          .rd-card { background:linear-gradient(180deg,var(--surf),var(--muted)); border:1px solid var(--bd); border-radius:14px; padding:14px; margin-bottom:12px; }
+          .rd-title { font-size:17px; font-weight:800; margin:0 0 8px; display:flex; align-items:center; gap:8px; }
+          .rd-title::before { content:""; width:4px; height:18px; border-radius:999px; background:linear-gradient(180deg,var(--acc),#818cf8); }
+          .rd-sub { font-size:12px; color:var(--sub); }
+          .rd-row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+          .rd-tabs { display:flex; gap:8px; margin:10px 0 6px; border-bottom:1px solid var(--bd); padding-bottom:8px; }
+          .rd-tab {
+            border:1px solid var(--bd2); background:var(--muted); color:var(--sub);
+            border-radius:10px; padding:7px 14px; font-size:13px; font-weight:800; cursor:pointer;
+          }
+          .rd-tab.is-active {
+            background:linear-gradient(135deg,#0ea5e9,#2563eb); border-color:#7dd3fc; color:#fff;
+          }
+          .rd-kpis { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin:10px 0; }
+          .rd-kpi { background:var(--elev); border:1px solid var(--bd); border-radius:12px; padding:10px; cursor:pointer; text-align:left; color:var(--fg); }
+          .rd-kpi.is-active { border-color:var(--acc); box-shadow:inset 0 -2px 0 var(--acc); }
+          .rd-btn { border:1px solid var(--bd2); background:var(--elev); color:var(--fg); border-radius:9px; padding:7px 11px; font-size:12px; font-weight:700; cursor:pointer; }
+          .rd-btn:disabled { opacity:.55; cursor:not-allowed; }
+          .rd-btn-pri { background:linear-gradient(135deg,#0284c7,#2563eb); border-color:#38bdf8; color:#fff; }
+          .rd-badge { display:inline-block; font-size:11px; font-weight:800; padding:2px 8px; border-radius:999px; border:1px solid transparent; }
+          .rd-A { background:rgba(34,197,94,.16); color:#86efac; border-color:#4ade80; }
+          .rd-B { background:rgba(56,189,248,.16); color:#7dd3fc; border-color:#38bdf8; }
+          .rd-C { background:rgba(244,63,94,.16); color:#fda4af; border-color:#fb7185; }
+          .rd-item { border:1px solid var(--bd); background:var(--elev); border-radius:12px; padding:12px; margin-bottom:8px; }
+          .rd-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:8px; }
+          @media (min-width:680px) { .rd-grid { grid-template-columns:repeat(5,minmax(0,1fr)); } }
+          .rd-field { display:flex; flex-direction:column; gap:3px; font-size:11px; color:var(--sub); }
+          .rd-app input, .rd-app select, .rd-app textarea {
+            background:var(--bg); color:var(--fg); border:1px solid var(--bd2); border-radius:8px; padding:6px 8px; font-size:12px;
+          }
+          .rd-url-input { flex:1 1 280px; min-width:200px; font-family:ui-monospace,Menlo,monospace; }
+          .rd-textarea { width:100%; min-height:92px; box-sizing:border-box; font-family:ui-monospace,Menlo,monospace; }
+          .rd-banner { border-radius:10px; padding:9px 12px; font-size:12px; margin-top:8px; border-left:4px solid var(--acc); background:rgba(56,189,248,.12); }
+          .rd-banner.err { border-left-color:#fb7185; background:rgba(244,63,94,.15); color:#fda4af; }
+          .rd-banner.warn { border-left-color:#fbbf24; background:rgba(245,158,11,.15); color:#fde68a; }
+          .rd-snap { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid var(--bd); font-size:12px; }
+          .rd-gloss-card { border:1px solid var(--bd); background:var(--elev); border-radius:12px; padding:12px; margin-bottom:8px; }
+          .rd-gloss-term { font-size:14px; font-weight:800; color:var(--fg); display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+          .rd-gloss-lead { font-size:12px; color:#7dd3fc; font-weight:700; margin-top:4px; }
+          .rd-gloss-body { font-size:12px; color:var(--fg); margin-top:6px; }
+          .rd-gloss-tip {
+            font-size:11px; color:#cbd5e1; margin-top:8px; padding:7px 10px;
+            border-left:3px solid var(--acc); background:rgba(15,23,42,.55); border-radius:6px;
+          }
+          details.rd-details { border:1px solid var(--bd); background:var(--elev); border-radius:12px; padding:10px 12px; margin-top:10px; }
+          details.rd-details > summary { cursor:pointer; font-size:13px; font-weight:700; color:#7dd3fc; }
+        `;
+      }
+
+      function inferLeverageType(item, prevItem) {
+        if (item?.leverage_type && RadarCoreMod.LEVERAGE_TYPES.includes(item.leverage_type)) {
+          return item.leverage_type;
+        }
+        if (item?.instrument_type && RadarCoreMod.LEVERAGE_TYPES.includes(item.instrument_type)) {
+          return item.instrument_type;
+        }
+        if (prevItem?.leverage_type && RadarCoreMod.LEVERAGE_TYPES.includes(prevItem.leverage_type)) {
+          return prevItem.leverage_type;
+        }
+        return "spot_1x";
+      }
+
+      function mergeImportedWatchlist(prevWatchlist, incomingWatchlist) {
+        const prevByTicker = new Map((prevWatchlist || []).map((w) => [String(w.ticker || "").trim(), w]));
+        return (incomingWatchlist || []).map((inc) => {
+          const ticker = String(inc.ticker || inc.code || "").trim();
+          const prev = prevByTicker.get(ticker) || {};
+          const incomingNav = inc.nav_gap_pct;
+          const mergedNav = (incomingNav === null || incomingNav === undefined || incomingNav === "")
+            ? (prev.nav_gap_pct ?? null)
+            : incomingNav;
+          const incomingFlags = Array.isArray(inc.flow_flags) ? inc.flow_flags : [];
+          const mergedFlags = incomingFlags.length > 0 ? incomingFlags : (Array.isArray(prev.flow_flags) ? prev.flow_flags : []);
+          const mergedThreshold = inc.nav_gap_threshold_pct ?? prev.nav_gap_threshold_pct ?? 1.0;
+
+          return {
+            ...prev,
+            ...inc,
+            ticker,
+            role: inc.role || prev.role || "sector_cycle",
+            leverage_type: inferLeverageType(inc, prev),
+            nav_gap_pct: mergedNav,
+            nav_gap_threshold_pct: mergedThreshold,
+            flow_flags: mergedFlags,
+          };
+        });
+      }
+
+      function createRadarUI(container, deps) {
+        const { storage, initialRadarState, initialCalendarState, bootSourceInfo } = deps;
+        let radarState = RadarCoreMod.deepClone(initialRadarState);
+        let calendarState = RadarCoreMod.deepClone(initialCalendarState);
+        let gasUrl = typeof storage.loadGasUrl === "function" ? storage.loadGasUrl() : "";
+        let regimeCapEnabled = typeof storage.loadRegimeCap === "function" ? storage.loadRegimeCap(true) : true;
+        let activeTab = "radar";
+        let glossaryQuery = "";
+        let isFetchingGas = false;
+        let filterStance = "ALL";
+        let asOfDate = radarState.meta?.as_of_date || "2026-12-29";
+        let includeExpired = false;
+        let banner = bootSourceInfo ? { type: bootSourceInfo.type, msg: bootSourceInfo.msg } : null;
+        let transferJson = "";
+        let calendarJsonInput = "";
+
+        const styleId = "rd-ui-styles";
+        if (typeof document !== "undefined" && !document.getElementById(styleId)) {
+          const el = document.createElement("style");
+          el.id = styleId;
+          el.textContent = styles();
+          document.head.appendChild(el);
+        }
+
+        function setBanner(type, msg) { banner = { type, msg }; }
+
+        function recompute(persist = false) {
+          const res = RadarCoreMod.evaluateRadar(radarState, calendarState, {
+            asOfDate,
+            includeExpired,
+            regimeCapEnabled,
+            regime: radarState.meta?.regime ?? null,
+          });
+          radarState = res.state;
+          if (persist) storage.saveState(radarState);
+          if (res.warnings.length && !banner) setBanner("warn", res.warnings.join(" / "));
+        }
+
+        async function fetchFromGas(forceRefresh = false, isAutoFallback = false) {
+          const baseUrl = String(gasUrl || "").trim();
+          if (!baseUrl) {
+            if (!isAutoFallback) {
+              setBanner("err", "GAS WebアプリURL（.../exec）を入力してください");
+              render();
+            }
+            return false;
+          }
+          if (!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec(?:\?.*)?$/i.test(baseUrl) && !isAutoFallback) {
+            setBanner("warn", "GAS /exec URL形式を確認してください（想定外URLでも試行します）");
+          }
+          if (typeof storage.saveGasUrl === "function") storage.saveGasUrl(baseUrl);
+
+          const sep = baseUrl.includes("?") ? "&" : "?";
+          const targetUrl = forceRefresh ? `${baseUrl}${sep}refresh=1` : baseUrl;
+
+          isFetchingGas = true;
+          if (!isAutoFallback) {
+            setBanner("info", forceRefresh ? "GASから最新データ（refresh=1）を取得中..." : "GASからデータを取得中...");
+            render();
+          }
+
+          const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+          const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
+
+          try {
+            const resp = await fetch(targetUrl, {
+              method: "GET",
+              cache: "no-store",
+              signal: controller?.signal,
+            });
+            if (!resp.ok) throw new Error(`GAS HTTP ${resp.status}`);
+            const rawText = await resp.text();
+            transferJson = rawText;
+
+            const imp = RadarIOMod.importRadarJson(rawText);
+            if (!imp.ok) throw new Error(imp.error);
+
+            storage.saveSnapshot(radarState, "pre_import", forceRefresh ? "GAS fetch (refresh=1)" : "GAS fetch");
+            const mergedState = RadarCoreMod.deepClone(imp.state);
+            mergedState.watchlist = mergeImportedWatchlist(radarState.watchlist, mergedState.watchlist);
+            radarState = mergedState;
+            if (imp.snapshots) storage.restoreSnapshots(imp.snapshots);
+            asOfDate = radarState.meta?.as_of_date || asOfDate;
+            storage.saveState(radarState);
+            setBanner("ok", `${isAutoFallback ? "GAS自動フォールバック完了" : "GAS取得・反映完了"}（基準日: ${asOfDate} / ${radarState.watchlist.length}銘柄）`);
+            return true;
+          } catch (err) {
+            if (!isAutoFallback) {
+              setBanner("err", `GAS取得失敗: ${err?.message || String(err)}`);
+            }
+            return false;
+          } finally {
+            if (timer) clearTimeout(timer);
+            isFetchingGas = false;
+            render();
+          }
+        }
+
+        function renderGlossaryView() {
+          const q = glossaryQuery.trim().toLowerCase();
+          const sectionsHtml = GLOSSARY_SECTIONS.map((sec) => {
+            const matched = !q
+              ? sec.items
+              : sec.items.filter((it) =>
+                  [sec.title, it.term, it.lead, it.body, it.tip || ""]
+                    .join(" ")
+                    .toLowerCase()
+                    .includes(q)
+                );
+            if (!matched.length) return "";
+            return `
+              <div class="rd-card" id="gloss-${esc(sec.id)}">
+                <div class="rd-title">${esc(sec.title)}</div>
+                <div class="rd-sub" style="margin-bottom:10px;">${esc(sec.summary)}</div>
+                ${matched.map((it) => `
+                  <div class="rd-gloss-card">
+                    <div class="rd-gloss-term">
+                      ${it.badge ? `<span class="rd-badge rd-${esc(it.badge)}">${esc(it.badge)}</span>` : ""}
+                      <span>${esc(it.term)}</span>
+                    </div>
+                    <div class="rd-gloss-lead">${esc(it.lead)}</div>
+                    <div class="rd-gloss-body">${esc(it.body)}</div>
+                    ${it.tip ? `<div class="rd-gloss-tip">見方のコツ：${esc(it.tip)}</div>` : ""}
+                  </div>
+                `).join("")}
+              </div>
+            `;
+          }).join("");
+
+          return `
+            <div class="rd-card">
+              <div class="rd-title">レーダー用語集</div>
+              <div class="rd-row" style="margin-top:10px;">
+                <input type="search" id="rd-gloss-q" value="${esc(glossaryQuery)}" placeholder="用語・指標で検索" style="flex:1 1 260px;" />
+                ${glossaryQuery ? `<button type="button" class="rd-btn" id="rd-gloss-clear">クリア</button>` : ""}
+              </div>
+            </div>
+            ${sectionsHtml || '<div class="rd-card"><div class="rd-sub">一致する用語がありません。</div></div>'}
+          `;
+        }
+
+        function renderRadarView(evals, counts, filtered, snaps) {
+          const sourceLabel = radarState.meta?.source || "local";
+          return `
+            <div class="rd-card">
+              <div class="rd-row" style="margin-top:2px;">
+                <label class="rd-sub">基準日: <input type="date" id="rd-as-of" value="${esc(asOfDate)}" /></label>
+                <label class="rd-sub"><input type="checkbox" id="rd-inc-exp" ${includeExpired ? "checked" : ""} /> 期限切れL3表示</label>
+                <label class="rd-sub"><input type="checkbox" id="rd-regime-cap" ${regimeCapEnabled ? "checked" : ""} /> 高ボラ時A→Bキャップ</label>
+                <span class="rd-sub">Source: <strong>${esc(sourceLabel)}</strong> / Zone: <strong>${esc(radarState.meta?.calendar_week_zone || "-")}</strong> / 最高警戒: <strong>${esc(radarState.meta?.calendar_max_level || "-")}</strong> / Regime: <strong>${esc(radarState.meta?.regime || "-")}</strong></span>
+              </div>
+              ${banner ? `<div class="rd-banner ${esc(banner.type)}">${esc(banner.msg)}</div>` : ""}
+              <div class="rd-kpis">
+                <button type="button" class="rd-kpi ${filterStance === "A" ? "is-active" : ""}" data-filter="A"><span class="rd-badge rd-A">A: 監視優先</span> <strong>${counts.A}</strong></button>
+                <button type="button" class="rd-kpi ${filterStance === "B" ? "is-active" : ""}" data-filter="B"><span class="rd-badge rd-B">B: ヘッジ/代替</span> <strong>${counts.B}</strong></button>
+                <button type="button" class="rd-kpi ${filterStance === "C" ? "is-active" : ""}" data-filter="C"><span class="rd-badge rd-C">C: 見送り/縮小</span> <strong>${counts.C}</strong></button>
+              </div>
+              <div class="rd-row">
+                <button type="button" class="rd-btn" data-filter="ALL">すべて表示 (${evals.length})</button>
+                <button type="button" class="rd-btn rd-btn-pri" id="rd-save-btn">現在状態を保存（世代退避）</button>
+              </div>
+            </div>
+
+            <div class="rd-card">
+              <div class="rd-title">レーダー評価・観測値入力</div>
+              ${filtered.map((ev) => {
+                const raw = radarState.watchlist.find((w) => w.ticker === ev.ticker) || {};
+                const flags = new Set(raw.flow_flags || []);
+                return `
+                  <div class="rd-item" data-ticker="${esc(ev.ticker)}">
+                    <div class="rd-row" style="justify-content:space-between;">
+                      <div>
+                        <span class="rd-badge rd-${esc(ev.stance)}">${esc(ev.stance)}</span>
+                        <strong>${esc(ev.ticker)} ${esc(ev.name)}</strong>
+                        <span class="rd-sub">(${esc(ev.role)} / ${esc(ev.leverage_type)} / ${esc(ev.group || "core_etf")})</span>
+                      </div>
+                      <span class="rd-sub">歪み ${ev.flow_distortion_score}/3 | ATR比 ${ev.atr_ratio ?? "-"} | 乖離 ${ev.nav_gap_pct ?? "-"}%</span>
+                    </div>
+                    <div class="rd-sub" style="margin-top:6px;">${ev.reasons.map((r) => `・${esc(r)}`).join(" / ")}</div>
+                    <div class="rd-grid">
+                      <label class="rd-field">観測日<input type="date" class="rd-obs" value="${esc(raw.observed_at || "")}" /></label>
+                      <label class="rd-field">ATR直近<input type="number" step="0.01" class="rd-atr-r" value="${esc(raw.atr_recent ?? "")}" /></label>
+                      <label class="rd-field">ATR 20日<input type="number" step="0.01" class="rd-atr-20" value="${esc(raw.atr_20d ?? "")}" /></label>
+                      <label class="rd-field">NAV乖離(%)<input type="number" step="0.05" class="rd-nav" value="${esc(raw.nav_gap_pct ?? "")}" /></label>
+                      <label class="rd-field">乖離閾値(%)<input type="number" step="0.05" class="rd-nav-th" value="${esc(raw.nav_gap_threshold_pct ?? 1.0)}" /></label>
+                    </div>
+                    <div class="rd-row" style="margin-top:8px;">
+                      ${RadarCoreMod.FLOW_FLAGS.map((f) => `<label class="rd-sub"><input type="checkbox" class="rd-flag" value="${f}" ${flags.has(f) ? "checked" : ""} /> ${f}</label>`).join("")}
+                    </div>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+
+            <div class="rd-card">
+              <div class="rd-title">カレンダー状態JSON 読込</div>
+              <textarea class="rd-textarea" id="rd-cal-json" placeholder="カレンダーJSONを貼り付け（読み取り専用・上書きなし）">${esc(calendarJsonInput)}</textarea>
+              <div class="rd-row" style="margin-top:8px;">
+                <button type="button" class="rd-btn" id="rd-apply-cal">カレンダーJSON反映</button>
+              </div>
+            </div>
+
+            <div class="rd-card">
+              <div class="rd-title">バックアップ・復元 / 世代スナップショット / GAS予備連携</div>
+              <div class="rd-row" style="margin-bottom:8px;">
+                <button type="button" class="rd-btn" id="rd-export">JSON出力</button>
+                <button type="button" class="rd-btn" id="rd-import">JSON復元</button>
+              </div>
+              <textarea class="rd-textarea" id="rd-transfer">${esc(transferJson)}</textarea>
+              <div style="margin-top:10px;">
+                ${snaps.length === 0 ? '<div class="rd-sub">スナップショットなし</div>' : snaps.map((s) => `
+                  <div class="rd-snap">
+                    <div><strong>${esc(s.label)}</strong> <span class="rd-sub">${esc(s.id)}</span></div>
+                    <button type="button" class="rd-btn" data-rollback="${esc(s.id)}">復元</button>
+                  </div>
+                `).join("")}
+              </div>
+              <details class="rd-details">
+                <summary>GAS予備フォールバック設定（静的JSON取得失敗時の自動切替・手動取得）</summary>
+                <div class="rd-row" style="margin-top:10px;">
+                  <input type="url" class="rd-url-input" id="rd-gas-url" value="${esc(gasUrl)}" placeholder="https://script.google.com/macros/s/.../exec" />
+                  <button type="button" class="rd-btn rd-btn-pri" id="rd-gas-fetch" ${isFetchingGas ? "disabled" : ""}>${isFetchingGas ? "取得中..." : "GASから取得"}</button>
+                  <button type="button" class="rd-btn" id="rd-gas-refresh" ${isFetchingGas ? "disabled" : ""}>GASから取得（更新）</button>
+                </div>
+              </details>
+            </div>
+          `;
+        }
+
+        function captureFocusState() {
+          const active = typeof document !== "undefined" ? document.activeElement : null;
+          if (!active || !container.contains(active)) return null;
+          const card = active.closest?.(".rd-item");
+          const ticker = card?.dataset?.ticker || null;
+          const cls = Array.from(active.classList || []).find((c) => c.startsWith("rd-")) || null;
+          const id = active.id || null;
+          const start = typeof active.selectionStart === "number" ? active.selectionStart : null;
+          const end = typeof active.selectionEnd === "number" ? active.selectionEnd : null;
+          const scrollY = typeof window !== "undefined" ? window.scrollY : 0;
+          return { ticker, cls, id, start, end, scrollY };
+        }
+
+        function restoreFocusState(snap) {
+          if (!snap) return;
+          let target = null;
+          if (snap.ticker && snap.cls) {
+            const card = container.querySelector(`.rd-item[data-ticker="${CSS.escape(snap.ticker)}"]`);
+            target = card?.querySelector(`.${snap.cls}`) || null;
+          } else if (snap.id) {
+            target = container.querySelector(`#${CSS.escape(snap.id)}`) || null;
+          }
+          if (target && typeof target.focus === "function") {
+            target.focus({ preventScroll: true });
+            if (snap.start !== null && snap.end !== null && typeof target.setSelectionRange === "function") {
+              try { target.setSelectionRange(snap.start, snap.end); } catch {}
+            }
+          }
+          if (typeof window !== "undefined" && typeof snap.scrollY === "number") {
+            window.scrollTo({ top: snap.scrollY, behavior: "instant" });
+          }
+        }
+
+        function render() {
+          const focusSnap = captureFocusState();
+          recompute(false);
+          const evals = radarState.evaluations || [];
+          const counts = {
+            A: evals.filter((e) => e.stance === "A").length,
+            B: evals.filter((e) => e.stance === "B").length,
+            C: evals.filter((e) => e.stance === "C").length,
+          };
+          const filtered = filterStance === "ALL" ? evals : evals.filter((e) => e.stance === filterStance);
+          const snaps = storage.listSnapshots().snapshots || [];
+
+          container.innerHTML = `
+            <div class="rd-app">
+              <div class="rd-card">
+                <div class="rd-title">ETF×セクター 需給・乖離レーダー（Alert-Only）</div>
+                <div class="rd-sub">注文・チャート確認はSBI証券／楽天証券アプリで手動実施。本画面は地合い・歪み・ボラ拡大の事前分類のみを行います。</div>
+                <div class="rd-tabs" role="tablist">
+                  <button type="button" role="tab" aria-selected="${activeTab === "radar"}" class="rd-tab ${activeTab === "radar" ? "is-active" : ""}" data-tab="radar">レーダー</button>
+                  <button type="button" role="tab" aria-selected="${activeTab === "glossary"}" class="rd-tab ${activeTab === "glossary" ? "is-active" : ""}" data-tab="glossary">用語集</button>
+                </div>
+              </div>
+              ${activeTab === "glossary" ? renderGlossaryView() : renderRadarView(evals, counts, filtered, snaps)}
+            </div>
+          `;
+
+          container.querySelectorAll("[data-tab]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              activeTab = btn.dataset.tab === "glossary" ? "glossary" : "radar";
+              render();
+            });
+          });
+
+          if (activeTab === "glossary") {
+            const qInput = container.querySelector("#rd-gloss-q");
+            qInput?.addEventListener("input", (e) => {
+              glossaryQuery = e.target.value;
+              render();
+            });
+            container.querySelector("#rd-gloss-clear")?.addEventListener("click", () => {
+              glossaryQuery = "";
+              render();
+            });
+            restoreFocusState(focusSnap);
+            return;
+          }
+
+          container.querySelector("#rd-as-of")?.addEventListener("change", (e) => { asOfDate = e.target.value || asOfDate; render(); });
+          container.querySelector("#rd-inc-exp")?.addEventListener("change", (e) => { includeExpired = Boolean(e.target.checked); render(); });
+          container.querySelector("#rd-regime-cap")?.addEventListener("change", (e) => {
+            regimeCapEnabled = Boolean(e.target.checked);
+            if (typeof storage.saveRegimeCap === "function") storage.saveRegimeCap(regimeCapEnabled);
+            render();
+          });
+          container.querySelectorAll("[data-filter]").forEach((btn) => btn.addEventListener("click", () => { filterStance = btn.dataset.filter; render(); }));
+
+          container.querySelectorAll(".rd-item").forEach((card) => {
+            const ticker = card.dataset.ticker;
+            const syncRow = () => {
+              const w = radarState.watchlist.find((x) => x.ticker === ticker);
+              if (!w) return;
+              w.observed_at = card.querySelector(".rd-obs")?.value || "";
+              const r = card.querySelector(".rd-atr-r")?.value;
+              const d = card.querySelector(".rd-atr-20")?.value;
+              const n = card.querySelector(".rd-nav")?.value;
+              const th = card.querySelector(".rd-nav-th")?.value;
+              w.atr_recent = r === "" ? null : Number(r);
+              w.atr_20d = d === "" ? null : Number(d);
+              w.nav_gap_pct = n === "" ? null : Number(n);
+              w.nav_gap_threshold_pct = th === "" ? 1.0 : Number(th);
+              w.flow_flags = Array.from(card.querySelectorAll(".rd-flag:checked")).map((cb) => cb.value);
+              render();
+            };
+            card.querySelectorAll("input").forEach((inp) => inp.addEventListener("change", syncRow));
+          });
+
+          container.querySelector("#rd-save-btn")?.addEventListener("click", () => {
+            const prev = storage.loadState().state || radarState;
+            const res = storage.commitWithSnapshot(prev, radarState, "radar_save", "manual save");
+            if (!res.ok) setBanner("err", res.error);
+            else setBanner("ok", `保存完了（退避: ${res.snapshot.id}）`);
+            render();
+          });
+
+          container.querySelector("#rd-cal-json")?.addEventListener("input", (e) => { calendarJsonInput = e.target.value; });
+          container.querySelector("#rd-apply-cal")?.addEventListener("click", () => {
+            const parsed = RadarIOMod.parseCalendarJson(calendarJsonInput);
+            if (!parsed.ok) {
+              setBanner("err", parsed.error);
+            } else {
+              calendarState = parsed.calendarState;
+              storage.saveCalendarRef(calendarState);
+              setBanner("ok", "カレンダー参照JSONを反映しました");
+            }
+            render();
+          });
+
+          container.querySelector("#rd-gas-url")?.addEventListener("input", (e) => {
+            gasUrl = e.target.value;
+            if (typeof storage.saveGasUrl === "function") storage.saveGasUrl(gasUrl);
+          });
+          container.querySelector("#rd-gas-fetch")?.addEventListener("click", () => fetchFromGas(false, false));
+          container.querySelector("#rd-gas-refresh")?.addEventListener("click", () => fetchFromGas(true, false));
+
+          container.querySelector("#rd-export")?.addEventListener("click", () => {
+            const snaps = storage.listSnapshots().snapshots || [];
+            const exp = RadarIOMod.exportRadarJson(radarState, { snapshots: snaps });
+            transferJson = exp.json;
+            setBanner("ok", "JSONバックアップを生成しました");
+            render();
+          });
+          container.querySelector("#rd-transfer")?.addEventListener("input", (e) => { transferJson = e.target.value; });
+          container.querySelector("#rd-import")?.addEventListener("click", () => {
+            const imp = RadarIOMod.importRadarJson(transferJson);
+            if (!imp.ok) {
+              setBanner("err", imp.error);
+            } else {
+              storage.saveSnapshot(radarState, "pre_import", "radar JSON import");
+              const mergedState = RadarCoreMod.deepClone(imp.state);
+              mergedState.watchlist = mergeImportedWatchlist(radarState.watchlist, mergedState.watchlist);
+              radarState = mergedState;
+              if (imp.snapshots) storage.restoreSnapshots(imp.snapshots);
+              storage.saveState(radarState);
+              asOfDate = radarState.meta?.as_of_date || asOfDate;
+              setBanner("ok", "JSON復元完了");
+            }
+            render();
+          });
+          container.querySelectorAll("[data-rollback]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const rb = storage.rollbackToSnapshot(btn.dataset.rollback, radarState);
+              if (!rb.ok) setBanner("err", rb.error);
+              else {
+                radarState = rb.state;
+                asOfDate = radarState.meta?.as_of_date || asOfDate;
+                setBanner("ok", `復元完了: ${rb.restored.id}`);
+              }
+              render();
+            });
+          });
+
+          restoreFocusState(focusSnap);
+        }
+
+        render();
+
+        // 静的JSON取得に失敗し、GAS URLが設定済みの場合のみセッション内1回だけ自動フォールバック
+        if (bootSourceInfo?.shouldFallbackGas && gasUrl) {
+          const fallbackKey = "radar_gas_autofallback_done";
+          if (!sessionStorage.getItem(fallbackKey)) {
+            sessionStorage.setItem(fallbackKey, "1");
+            fetchFromGas(false, true);
+          }
+        }
+      }
+
+      return { createRadarUI };
+    })();
+
+    // =========================================================================
+    // 5. Bootstrap (static JSON -> GAS auto fallback -> localStorage -> seed)
+    // =========================================================================
+    function createSeedRadarState() {
+      return {
+        schema_version: "1.0.0",
+        mode: "radar_alert_only",
+        meta: { as_of_date: "2026-12-29", source: "seed_fallback", updated_at: "2026-12-29T00:00:00+09:00" },
+        thresholds: { atr_high_ratio: 1.5, atr_elevated_ratio: 1.2, stale_days_warn: 1 },
+        watchlist: [
+          { ticker: "200A", name: "日経平均高配当株50指数連動型等", role: "defensive", leverage_type: "spot_1x", group: "core_etf", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+          { ticker: "2644", name: "Global X 日本株式 高配当 ETF", role: "defensive", leverage_type: "spot_1x", group: "core_etf", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+          { ticker: "1540", name: "純金上場信託", role: "hedge_commodity", leverage_type: "spot_1x", group: "hedge_macro", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+          { ticker: "1357", name: "日経ダブルインバース", role: "index_bear", leverage_type: "inverse_2x", group: "leverage_hedge", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+          { ticker: "1615", name: "TOPIX電機・精密系ETF相当枠", role: "sector_cycle", leverage_type: "spot_1x", group: "sector_watch", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+          { ticker: "2243", name: "Global X 日経225 カバード・コール", role: "defensive", leverage_type: "spot_1x", group: "core_etf", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+          { ticker: "1570", name: "日経平均レバレッジ", role: "index_bull", leverage_type: "leveraged_2x", group: "leverage_hedge", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+          { ticker: "1489", name: "NEXT FUNDS 日経平均高配当株50", role: "defensive", leverage_type: "spot_1x", group: "core_etf", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+          { ticker: "1343", name: "NEXT FUNDS 東証REIT指数", role: "real_estate", leverage_type: "spot_1x", group: "real_estate", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+        ],
+        evaluations: [],
+      };
+    }
+
+    function createFallbackCalendarState() {
+      return {
+        schema_version: "2.1.0",
+        mode: "alert_only",
+        disabled_ids: [],
+        l1_base: [
+          { id: "L1-12-DIV", month: 12, week_zone: "W4_CLOSE_DIV", polarity: "BOTH", level: "WARN", tags: ["年末需給"], note: "年末調整・リバランス" },
+        ],
+        l2_calendar: [
+          { id: "CAL-2026-12-FOMC", date: "2026-12-16", month: 12, week_zone: "W3_CENTRAL", polarity: "BOTH", level: "ALERT", tags: ["FOMC"], window: [-1, 2], note: "FOMC前後ウィンドウ" },
+        ],
+        l3_overlays: [],
+      };
+    }
+
+    async function tryFetchStaticJson(url) {
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+      try {
+        const resp = await fetch(url, { method: "GET", cache: "no-store", signal: controller?.signal });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const text = await resp.text();
+        return RadarIOMod.importRadarJson(text);
+      } catch (err) {
+        return { ok: false, error: err?.message || String(err) };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    async function boot() {
+      const storage = RadarStorageMod.createRadarStorage({ validateState: RadarCoreMod.validateRadarState });
+      const loadedLocal = storage.loadState();
+      const baseLocalState = loadedLocal.ok && loadedLocal.state ? loadedLocal.state : createSeedRadarState();
+
+      let initialRadarState = baseLocalState;
+      let bootSourceInfo = { type: "warn", msg: "静的JSON未取得のためローカル／シード状態で起動しました", shouldFallbackGas: true };
+
+      const staticImp = await tryFetchStaticJson("./data/radar_state.json");
+      if (staticImp.ok && staticImp.state) {
+        const merged = RadarCoreMod.deepClone(staticImp.state);
+        if (loadedLocal.ok && loadedLocal.state) {
+          merged.watchlist = RadarCoreMod.deepClone(staticImp.state.watchlist).map((inc) => {
+            const prev = (loadedLocal.state.watchlist || []).find((w) => w.ticker === inc.ticker) || {};
+            return {
+              ...prev,
+              ...inc,
+              nav_gap_pct: (inc.nav_gap_pct === null || inc.nav_gap_pct === undefined) ? (prev.nav_gap_pct ?? null) : inc.nav_gap_pct,
+              flow_flags: Array.isArray(inc.flow_flags) && inc.flow_flags.length > 0 ? inc.flow_flags : (prev.flow_flags || []),
+            };
+          });
+        }
+        initialRadarState = merged;
+        storage.saveState(initialRadarState);
+        bootSourceInfo = {
+          type: "info",
+          msg: `静的JSON読込完了（基準日: ${initialRadarState.meta?.as_of_date || "-"} / ${initialRadarState.watchlist.length}銘柄）`,
+          shouldFallbackGas: false,
+        };
+      } else if (!loadedLocal.ok || !loadedLocal.state) {
+        storage.saveState(initialRadarState);
+      }
+
+      const initialCalendarState = storage.loadCalendarRef() || createFallbackCalendarState();
+      RadarUIMod.createRadarUI(appEl, {
+        storage,
+        initialRadarState,
+        initialCalendarState,
+        bootSourceInfo,
+      });
+    }
+
+    try {
+      await boot();
+    } catch (e) {
+      showBootError("boot", e);
+    }
+  </script>
+</body>
+</html>
 
