@@ -269,7 +269,7 @@
             if (w.observed_at && !parseIsoDateUtc(w.observed_at)) {
               errors.push(`${t || idx}: invalid observed_at ${w.observed_at}`);
             }
-            for (const numKey of ["atr_recent", "atr_20d", "nav_gap_pct", "nav_gap_threshold_pct"]) {
+            for (const numKey of ["atr_recent", "atr_20d", "nav_value", "nav_gap_pct", "nav_gap_threshold_pct"]) {
               if (w[numKey] !== null && w[numKey] !== undefined && w[numKey] !== "") {
                 const n = Number(w[numKey]);
                 if (!Number.isFinite(n)) errors.push(`${t || idx}: non-finite ${numKey}`);
@@ -318,7 +318,7 @@
           (joined.byRole.get("index_bull") || []).some((e) => e.level === "ALERT" || e.level === "WARN");
 
         const evaluations = [];
-        const counts = { A: 0, B: 0, C: 0, stale: 0, low_confidence: 0, nav_missing: 0, regime_capped: 0 };
+        const counts = { A: 0, B: 0, C: 0, stale: 0, low_confidence: 0, nav_missing: 0, stale_nav: 0, regime_capped: 0 };
 
         for (const w of next.watchlist || []) {
           if (w.disabled) continue;
@@ -333,9 +333,17 @@
             ? Number((atrRecent / atr20d).toFixed(2))
             : null;
 
+          const navValue = toFiniteOrNull(w.nav_value);
+          const navAsOf = w.nav_as_of || "";
           const navGapPct = toFiniteOrNull(w.nav_gap_pct);
           const navGapThreshold = toFiniteOrNull(w.nav_gap_threshold_pct) ?? 1.0;
           const navGapFlag = navGapPct !== null && Math.abs(navGapPct) >= navGapThreshold;
+          const navSourceStatus = w.nav_source_status || (navGapPct === null ? "missing" : "manual");
+          const navStaleDays = typeof w.nav_stale_days === "number" && Number.isFinite(w.nav_stale_days)
+            ? w.nav_stale_days
+            : null;
+          const navError = w.nav_error || "";
+          const navManualOverride = Boolean(w.nav_manual_override);
 
           const flowFlags = Array.isArray(w.flow_flags)
             ? w.flow_flags.filter((f) => FLOW_FLAGS.includes(f))
@@ -352,7 +360,9 @@
           const atrMissing = atrRatio === null;
           const navMissing = navGapPct === null;
           const navUnverifiedAlert = calCtx.max_level === "ALERT" && navMissing;
-          const lowConfidence = atrMissing || navUnverifiedAlert;
+          const lowConfidence = atrMissing || navUnverifiedAlert || navSourceStatus === "error";
+
+          if (navSourceStatus === "stale_nav") counts.stale_nav += 1;
 
           const roleHits = joined.byRole.get(role) || [];
           const calMatches = (roleHits.length ? roleHits : calCtx.items || []).slice(0, 4).map((ev) => ({
@@ -371,18 +381,28 @@
           } else if (calDays !== null && calDays > 0) {
             reasons.push(`暦日${calDays}日差（営業日${bdays}日・許容内）`);
           }
-          if (w.source_status === "fallback_prev") {
+          if (w.source_status === "yahoo_fallback_prev" || w.source_status === "fallback_prev") {
             reasons.push("取得失敗のため前回データ温存");
           } else if (w.source_status === "pending_sync") {
             reasons.push("新規追加（次回Actions反映待ち）");
           }
-          if (navMissing) {
+          if (navSourceStatus === "stale_nav") {
+            reasons.push(`NAV基準日が古い（${navAsOf || "-"}${navStaleDays != null ? ` / ${navStaleDays}日差` : ""}）`);
+          } else if (navSourceStatus === "fallback_prev") {
+            reasons.push("NAV前回値温存");
+          } else if (navSourceStatus === "error") {
+            reasons.push(`NAV取得エラー${navError ? `: ${navError}` : ""}`);
+          } else if (navMissing) {
             counts.nav_missing += 1;
             reasons.push(navUnverifiedAlert ? "NAV乖離未取得（ALERT帯のため要確認）" : "NAV乖離未取得（参考外）");
           }
           if (lowConfidence) {
             counts.low_confidence += 1;
-            reasons.push(atrMissing ? "ATR比欠損（LOW_CONFIDENCE）" : "ALERT帯かつNAV未取得（LOW_CONFIDENCE）");
+            reasons.push(
+              atrMissing
+                ? "ATR比欠損（LOW_CONFIDENCE）"
+                : (navSourceStatus === "error" ? "NAVエラー（LOW_CONFIDENCE）" : "ALERT帯かつNAV未取得（LOW_CONFIDENCE）")
+            );
           }
           if (isLeveraged) {
             reasons.push("レバ/インバース系：季節性バイアス加点除外（ATR・乖離優先）");
@@ -454,8 +474,14 @@
             stance,
             flow_distortion_score: flowScore,
             atr_ratio: atrRatio,
+            nav_value: navValue,
+            nav_as_of: navAsOf,
             nav_gap_pct: navGapPct,
             nav_gap_flag: navGapFlag,
+            nav_source_status: navSourceStatus,
+            nav_stale_days: navStaleDays,
+            nav_error: navError,
+            nav_manual_override: navManualOverride,
             atr_missing: atrMissing,
             nav_missing: navMissing,
             nav_unverified_alert: navUnverifiedAlert,
@@ -549,10 +575,11 @@
         return { ok: true, calendarState: RadarCoreMod.deepClone(calState) };
       }
 
-      function buildRadarSymbolsConfig(watchlist) {
+      function buildRadarSymbolsConfig(watchlist, existingSymbolsMap = null) {
         const rows = (watchlist || []).map((w, idx) => {
-          const ticker = String(w.ticker || "").trim();
-          return {
+          const ticker = String(w.ticker || "").trim().toUpperCase();
+          const prevCfg = existingSymbolsMap?.get?.(ticker) || null;
+          const row = {
             ticker,
             yf: String(w.yf || `${ticker}.T`).trim(),
             name: w.name || ticker,
@@ -565,6 +592,11 @@
             priority: Number.isFinite(Number(w.priority)) ? Number(w.priority) : (idx + 1) * 10,
             enabled: !w.disabled,
           };
+          const navSource = w.nav_source ?? prevCfg?.nav_source ?? null;
+          if (navSource && typeof navSource === "object") {
+            row.nav_source = RadarCoreMod.deepClone(navSource);
+          }
+          return row;
         });
         return {
           schema_version: "1.0.0",
@@ -808,6 +840,14 @@
         return btoa(bin);
       }
 
+      function decodeBase64Utf8(b64) {
+        const clean = String(b64 || "").replace(/\s+/g, "");
+        const bin = atob(clean);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        return new TextDecoder().decode(bytes);
+      }
+
       function inferLeverageType(item, prevItem) {
         if (item?.leverage_type && RadarCoreMod.LEVERAGE_TYPES.includes(item.leverage_type)) {
           return item.leverage_type;
@@ -822,17 +862,22 @@
       }
 
       function mergeImportedWatchlist(prevWatchlist, incomingWatchlist) {
-        const prevByTicker = new Map((prevWatchlist || []).map((w) => [String(w.ticker || "").trim(), w]));
+        const prevByTicker = new Map((prevWatchlist || []).map((w) => [String(w.ticker || "").trim().toUpperCase(), w]));
         const incomingByTicker = new Map();
 
         for (const inc of incomingWatchlist || []) {
-          const ticker = String(inc.ticker || inc.code || "").trim();
+          const ticker = String(inc.ticker || inc.code || "").trim().toUpperCase();
           if (!ticker) continue;
           const prev = prevByTicker.get(ticker) || {};
           const incomingNav = inc.nav_gap_pct;
-          const mergedNav = (incomingNav === null || incomingNav === undefined || incomingNav === "")
+          const hasIncomingNav = incomingNav !== null && incomingNav !== undefined && incomingNav !== "";
+          const manualOverride = Boolean(prev.nav_manual_override);
+          const incomingStatus = inc.nav_source_status ?? prev.nav_source_status ?? "missing";
+
+          const mergedNav = manualOverride && !hasIncomingNav
             ? (prev.nav_gap_pct ?? null)
-            : incomingNav;
+            : (hasIncomingNav ? incomingNav : (prev.nav_gap_pct ?? null));
+
           const incomingFlags = Array.isArray(inc.flow_flags) ? inc.flow_flags : [];
           const mergedFlags = incomingFlags.length > 0 ? incomingFlags : (Array.isArray(prev.flow_flags) ? prev.flow_flags : []);
           const mergedThreshold = inc.nav_gap_threshold_pct ?? prev.nav_gap_threshold_pct ?? 1.0;
@@ -844,6 +889,12 @@
             disabled: Boolean(prev.disabled),
             role: inc.role || prev.role || "sector_cycle",
             leverage_type: inferLeverageType(inc, prev),
+            nav_value: inc.nav_value ?? prev.nav_value ?? null,
+            nav_as_of: inc.nav_as_of ?? prev.nav_as_of ?? "",
+            nav_source_status: incomingStatus,
+            nav_stale_days: inc.nav_stale_days ?? prev.nav_stale_days ?? null,
+            nav_error: inc.nav_error ?? "",
+            nav_manual_override: hasIncomingNav && incomingStatus === "ok" ? false : manualOverride,
             nav_gap_pct: mergedNav,
             nav_gap_threshold_pct: mergedThreshold,
             flow_flags: mergedFlags,
@@ -851,13 +902,27 @@
         }
 
         for (const prev of prevWatchlist || []) {
-          const ticker = String(prev.ticker || "").trim();
+          const ticker = String(prev.ticker || "").trim().toUpperCase();
           if (ticker && !incomingByTicker.has(ticker)) {
             incomingByTicker.set(ticker, { ...prev, source_status: prev.source_status || "pending_sync" });
           }
         }
 
         return Array.from(incomingByTicker.values());
+      }
+
+      function renderNavStatusBadge(ev) {
+        const st = ev.nav_source_status || "missing";
+        if (st === "ok") return '<span class="rd-badge rd-A">NAV OK</span>';
+        if (st === "stale_nav") {
+          const days = ev.nav_stale_days != null ? `${ev.nav_stale_days}d` : "古";
+          return `<span class="rd-badge rd-B">STALE NAV(${esc(days)})</span>`;
+        }
+        if (st === "fallback_prev") return '<span class="rd-badge rd-note">PREV温存</span>';
+        if (st === "error") return '<span class="rd-badge rd-C">NAV ERR</span>';
+        if (st === "nav_only_no_close") return '<span class="rd-badge rd-note">NAVのみ</span>';
+        if (st === "manual") return '<span class="rd-badge rd-B">NAV手入力</span>';
+        return '<span class="rd-badge rd-note">NAV未取得</span>';
       }
 
       function createRadarUI(container, deps) {
@@ -894,7 +959,7 @@
         let banner = bootSourceInfo ? { type: bootSourceInfo.type, msg: bootSourceInfo.msg } : null;
         let transferJson = "";
         let calendarJsonInput = "";
-        let lastCounts = { A: 0, B: 0, C: 0, stale: 0, low_confidence: 0, nav_missing: 0, regime_capped: 0 };
+        let lastCounts = { A: 0, B: 0, C: 0, stale: 0, low_confidence: 0, nav_missing: 0, stale_nav: 0, regime_capped: 0 };
 
         function setBanner(type, msg) { banner = { type, msg }; }
 
@@ -942,7 +1007,13 @@
             atr_recent: null,
             atr_20d: null,
             atr_ratio: null,
+            nav_value: null,
+            nav_as_of: "",
             nav_gap_pct: null,
+            nav_source_status: "missing",
+            nav_stale_days: null,
+            nav_error: "",
+            nav_manual_override: false,
             nav_gap_threshold_pct: Number(spec.nav_gap_threshold_pct ?? 1.0),
             flow_flags: [],
             source_status: "pending_sync",
@@ -979,12 +1050,10 @@
             render();
             return;
           }
-          const configObj = RadarIOMod.buildRadarSymbolsConfig(radarState.watchlist);
-          const contentText = JSON.stringify(configObj, null, 2) + "\n";
           const apiBase = `https://api.github.com/repos/${repo}/contents/config/radar_symbols.json`;
 
           isCommittingGh = true;
-          setBanner("info", "config/radar_symbols.json のSHA取得・コミット中...");
+          setBanner("info", "config/radar_symbols.json のSHA取得・既存nav_source保持・コミット中...");
           render();
 
           try {
@@ -996,6 +1065,25 @@
             const getResp = await fetch(`${apiBase}?ref=${encodeURIComponent(branch)}`, { headers, cache: "no-store" });
             if (!getResp.ok) throw new Error(`GET sha failed: HTTP ${getResp.status}`);
             const getJson = await getResp.json();
+
+            let existingMap = null;
+            if (getJson?.content) {
+              try {
+                const parsedCfg = JSON.parse(decodeBase64Utf8(getJson.content));
+                if (Array.isArray(parsedCfg?.symbols)) {
+                  existingMap = new Map(
+                    parsedCfg.symbols
+                      .filter((s) => s?.ticker)
+                      .map((s) => [String(s.ticker).trim().toUpperCase(), s])
+                  );
+                }
+              } catch {
+                existingMap = null;
+              }
+            }
+
+            const configObj = RadarIOMod.buildRadarSymbolsConfig(radarState.watchlist, existingMap);
+            const contentText = JSON.stringify(configObj, null, 2) + "\n";
 
             const putResp = await fetch(apiBase, {
               method: "PUT",
@@ -1134,7 +1222,7 @@
                 <span class="rd-sub">Source: <strong>${esc(sourceLabel)}</strong> / Zone: <strong>${esc(radarState.meta?.calendar_week_zone || "-")}</strong> / 最高警戒: <strong>${esc(radarState.meta?.calendar_max_level || "-")}</strong> / Regime: <strong>${esc(radarState.meta?.regime || "-")}</strong></span>
               </div>
               <div class="rd-row" style="margin-top:6px;">
-                <span class="rd-sub">LOW_CONFIDENCE: <strong>${lastCounts.low_confidence}</strong> / NAV未取得: <strong>${lastCounts.nav_missing}</strong> / 鮮度警告: <strong>${lastCounts.stale}</strong></span>
+                <span class="rd-sub">LOW_CONFIDENCE: <strong>${lastCounts.low_confidence}</strong> / STALE NAV: <strong>${lastCounts.stale_nav}</strong> / NAV未取得: <strong>${lastCounts.nav_missing}</strong> / 鮮度警告: <strong>${lastCounts.stale}</strong></span>
               </div>
               ${banner ? `<div class="rd-banner ${esc(banner.type)}">${esc(banner.msg)}</div>` : ""}
               <div class="rd-kpis">
@@ -1169,7 +1257,9 @@
                     <div class="rd-row" style="justify-content:space-between;">
                       <div>
                         <span class="rd-badge rd-${esc(ev.stance)}">${esc(ev.stance)}</span>
-                        ${ev.low_confidence ? '<span class="rd-badge rd-C">LOW_CONF</span>' : (ev.nav_missing ? '<span class="rd-badge rd-note">NAV未取得</span>' : '')}
+                        ${renderNavStatusBadge(ev)}
+                        ${ev.nav_manual_override ? '<span class="rd-badge rd-B">手動</span>' : ""}
+                        ${ev.low_confidence ? '<span class="rd-badge rd-C">LOW_CONF</span>' : ""}
                         <strong>${esc(ev.ticker)} ${esc(ev.name)}</strong>
                         <span class="rd-sub">(${esc(ev.role)} / ${esc(ev.leverage_type)} / ${esc(ev.group || "core_etf")})</span>
                       </div>
@@ -1177,6 +1267,12 @@
                         <span class="rd-sub">歪み ${ev.flow_distortion_score}/3 | ATR比 ${ev.atr_ratio ?? "-"} | 乖離 ${ev.nav_gap_pct ?? "-"}%</span>
                         <button type="button" class="rd-btn" data-disable-ticker="${esc(ev.ticker)}">除外</button>
                       </div>
+                    </div>
+                    <div class="rd-sub" style="margin-top:4px;">
+                      NAV: <strong>${ev.nav_value ?? "-"}</strong>
+                      / 基準日: <strong>${esc(ev.nav_as_of || "-")}</strong>
+                      / 市場ソース: <strong>${esc(raw.source_status || "-")}</strong>
+                      ${ev.nav_error ? ` / <span style="color:#fda4af;">${esc(ev.nav_error)}</span>` : ""}
                     </div>
                     <div class="rd-sub" style="margin-top:6px;">${ev.reasons.map((r) => `・${esc(r)}`).join(" / ")}</div>
                     <div class="rd-grid">
@@ -1403,7 +1499,12 @@
             render();
           });
           container.querySelector("#rd-gen-symbols-patch")?.addEventListener("click", () => {
-            const cfg = RadarIOMod.buildRadarSymbolsConfig(radarState.watchlist);
+            const existingMap = new Map(
+              (radarState.watchlist || [])
+                .filter((w) => w?.ticker && w?.nav_source)
+                .map((w) => [String(w.ticker).trim().toUpperCase(), { nav_source: w.nav_source }])
+            );
+            const cfg = RadarIOMod.buildRadarSymbolsConfig(radarState.watchlist, existingMap);
             transferJson = JSON.stringify(cfg, null, 2);
             setBanner("ok", "config/radar_symbols.json 用パッチJSONを生成しました");
             render();
@@ -1432,7 +1533,12 @@
               const th = card.querySelector(".rd-nav-th")?.value;
               w.atr_recent = r === "" ? null : Number(r);
               w.atr_20d = d === "" ? null : Number(d);
+              const prevNav = w.nav_gap_pct;
               w.nav_gap_pct = n === "" ? null : Number(n);
+              if (w.nav_gap_pct !== prevNav) {
+                w.nav_manual_override = w.nav_gap_pct !== null;
+                w.nav_source_status = w.nav_gap_pct !== null ? "manual" : (w.nav_source_status || "missing");
+              }
               w.nav_gap_threshold_pct = th === "" ? 1.0 : Number(th);
               w.flow_flags = Array.from(card.querySelectorAll(".rd-flag:checked")).map((cb) => cb.value);
               render();
@@ -1533,10 +1639,10 @@
           { ticker: "200A", name: "日経平均高配当株50指数連動型等", role: "defensive", leverage_type: "spot_1x", group: "core_etf", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
           { ticker: "2644", name: "Global X 日本株式 高配当 ETF", role: "defensive", leverage_type: "spot_1x", group: "core_etf", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
           { ticker: "1540", name: "純金上場信託", role: "hedge_commodity", leverage_type: "spot_1x", group: "hedge_macro", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
-          { ticker: "1357", name: "日経ダブルインバース", role: "index_bear", leverage_type: "inverse_2x", group: "leverage_hedge", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+          { ticker: "1357", name: "日経ダブルインバース", role: "index_bear", leverage_type: "inverse_2x", group: "leverage_hedge", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.5, flow_flags: [] },
           { ticker: "1615", name: "TOPIX電機・精密系ETF相当枠", role: "sector_cycle", leverage_type: "spot_1x", group: "sector_watch", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
           { ticker: "2243", name: "Global X 日経225 カバード・コール", role: "defensive", leverage_type: "spot_1x", group: "core_etf", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
-          { ticker: "1570", name: "日経平均レバレッジ", role: "index_bull", leverage_type: "leveraged_2x", group: "leverage_hedge", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+          { ticker: "1570", name: "日経平均レバレッジ", role: "index_bull", leverage_type: "leveraged_2x", group: "leverage_hedge", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.5, flow_flags: [] },
           { ticker: "1489", name: "NEXT FUNDS 日経平均高配当株50", role: "defensive", leverage_type: "spot_1x", group: "core_etf", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
           { ticker: "1343", name: "NEXT FUNDS 東証REIT指数", role: "real_estate", leverage_type: "spot_1x", group: "real_estate", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
         ],
@@ -1596,19 +1702,38 @@
       if (staticImp.ok && staticImp.state) {
         const merged = RadarCoreMod.deepClone(staticImp.state);
         if (loadedLocal.ok && loadedLocal.state) {
+          const prevMap = new Map(
+            (loadedLocal.state.watchlist || [])
+              .filter((w) => w?.ticker)
+              .map((w) => [String(w.ticker).trim().toUpperCase(), w])
+          );
           merged.watchlist = RadarCoreMod.deepClone(staticImp.state.watchlist).map((inc) => {
-            const prev = (loadedLocal.state.watchlist || []).find((w) => w.ticker === inc.ticker) || {};
+            const ticker = String(inc.ticker || "").trim().toUpperCase();
+            const prev = prevMap.get(ticker) || {};
+            const manualOverride = Boolean(prev.nav_manual_override);
+            const hasIncomingNav = inc.nav_gap_pct !== null && inc.nav_gap_pct !== undefined && inc.nav_gap_pct !== "";
+            const incStatus = inc.nav_source_status ?? prev.nav_source_status ?? "missing";
             return {
               ...prev,
               ...inc,
+              ticker,
               disabled: Boolean(prev.disabled),
-              nav_gap_pct: (inc.nav_gap_pct === null || inc.nav_gap_pct === undefined) ? (prev.nav_gap_pct ?? null) : inc.nav_gap_pct,
+              nav_value: inc.nav_value ?? prev.nav_value ?? null,
+              nav_as_of: inc.nav_as_of ?? prev.nav_as_of ?? "",
+              nav_source_status: incStatus,
+              nav_stale_days: inc.nav_stale_days ?? prev.nav_stale_days ?? null,
+              nav_error: inc.nav_error ?? "",
+              nav_manual_override: hasIncomingNav && incStatus === "ok" ? false : manualOverride,
+              nav_gap_pct: manualOverride && !hasIncomingNav
+                ? (prev.nav_gap_pct ?? null)
+                : (hasIncomingNav ? inc.nav_gap_pct : (prev.nav_gap_pct ?? null)),
               flow_flags: Array.isArray(inc.flow_flags) && inc.flow_flags.length > 0 ? inc.flow_flags : (prev.flow_flags || []),
             };
           });
           for (const prev of loadedLocal.state.watchlist || []) {
-            if (!merged.watchlist.some((w) => w.ticker === prev.ticker)) {
-              merged.watchlist.push({ ...prev, source_status: prev.source_status || "pending_sync" });
+            const ticker = String(prev.ticker || "").trim().toUpperCase();
+            if (ticker && !merged.watchlist.some((w) => String(w.ticker || "").trim().toUpperCase() === ticker)) {
+              merged.watchlist.push({ ...prev, ticker, source_status: prev.source_status || "pending_sync" });
             }
           }
         }
