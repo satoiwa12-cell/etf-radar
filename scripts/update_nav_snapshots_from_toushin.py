@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Fetch NAV CSVs from toushin-lib and update data/nav_snapshots.json (detached lane)."""
+"""Fetch NAV CSVs from toushin-lib using session cookies + Referer and update data/nav_snapshots.json."""
 
 from __future__ import annotations
 
 import csv
 import datetime as dt
+import http.cookiejar
 import io
 import json
 import time
@@ -14,18 +15,18 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-ENDPOINT = "https://toushin-lib.fwg.ne.jp/FdsWeb/FDST030000/csv-file-download"
+BASE_URL = "https://toushin-lib.fwg.ne.jp/FdsWeb/FDST030000"
+CSV_ENDPOINT = f"{BASE_URL}/csv-file-download"
 ROOT = Path(__file__).resolve().parent.parent
 OUT_PATH = ROOT / "data" / "nav_snapshots.json"
 JST = dt.timezone(dt.timedelta(hours=9))
 
-# Note: verify ISIN / assoc fund codes / unit divisors before enabling additional tickers.
-# 1306 assoc is intentionally empty until confirmed; skipped while keeping any existing entry.
+# Verify each code against actual HTTP 200 CSV responses before enabling in bulk.
 ETF_MASTER: dict[str, dict[str, Any]] = {
     "1306": {"isin": "JP3027630007", "assoc": "", "unit": 100, "max_age_days": 3},
-    "1489": {"isin": "JP3047540001", "assoc": "01311142", "unit": 100, "max_age_days": 3},
-    "1615": {"isin": "JP3046460003", "assoc": "01312063", "unit": 100, "max_age_days": 3},
-    "200A": {"isin": "JP3050360008", "assoc": "01311243", "unit": 100, "max_age_days": 3},
+    "1489": {"isin": "JP3048390003", "assoc": "01314172", "unit": 100, "max_age_days": 3},
+    "1615": {"isin": "", "assoc": "01315024", "unit": 100, "max_age_days": 3},
+    "200A": {"isin": "", "assoc": "01311246", "unit": 100, "max_age_days": 3},
 }
 
 
@@ -61,20 +62,52 @@ def _parse_float(raw_val: str | None) -> float | None:
         return None
 
 
-def _fetch_csv_with_retry(url: str, retries: int = 2, timeout: int = 15) -> tuple[str, str]:
-    headers = {
-        "User-Agent": "Mozilla/5.0 (compatible; etf-nav-snapshot/1.0)",
-        "Accept": "text/csv,text/plain,*/*",
+def _build_opener() -> urllib.request.OpenerDirector:
+    cj = http.cookiejar.CookieJar()
+    return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+
+
+def _fetch_csv_with_session(
+    opener: urllib.request.OpenerDirector,
+    isin: str,
+    assoc: str,
+    retries: int = 2,
+    timeout: int = 15,
+) -> tuple[str, str]:
+    query = urllib.parse.urlencode({"isinCd": isin, "associFundCd": assoc})
+    detail_url = f"{BASE_URL}?{query}"
+    csv_url = f"{CSV_ENDPOINT}?{query}"
+    base_headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Accept-Language": "ja,en-US;q=0.9,en;q=0.8",
     }
+
     last_err: Exception | None = None
     for attempt in range(retries + 1):
         try:
-            req = urllib.request.Request(url, headers=headers, method="GET")
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            detail_req = urllib.request.Request(detail_url, headers=base_headers, method="GET")
+            try:
+                with opener.open(detail_req, timeout=timeout):
+                    pass
+            except Exception:
+                # Proceed to CSV attempt even if detail warmup is non-fatal.
+                pass
+
+            csv_headers = {
+                **base_headers,
+                "Accept": "text/csv,text/plain,*/*",
+                "Referer": detail_url,
+            }
+            csv_req = urllib.request.Request(csv_url, headers=csv_headers, method="GET")
+            with opener.open(csv_req, timeout=timeout) as resp:
                 status = getattr(resp, "status", resp.getcode())
                 if status != 200:
                     raise RuntimeError(f"HTTP {status}")
-                return _decode_bytes(resp.read())
+                raw = resp.read()
+                text, enc = _decode_bytes(raw)
+                if "基準価額" not in text and "," not in text:
+                    raise RuntimeError(f"unexpected response body (len={len(raw)})")
+                return text, enc
         except (urllib.error.URLError, TimeoutError, RuntimeError, OSError) as exc:
             last_err = exc
             if attempt < retries:
@@ -107,14 +140,14 @@ def _load_existing_snapshots(path: Path) -> dict[str, Any]:
         return default_doc
 
 
-def fetch_latest_nav(ticker: str, cfg: dict[str, Any]) -> dict[str, Any] | None:
+def fetch_latest_nav(opener: urllib.request.OpenerDirector, ticker: str, cfg: dict[str, Any]) -> dict[str, Any] | None:
     isin = str(cfg.get("isin") or "").strip()
     assoc = str(cfg.get("assoc") or "").strip()
     unit = float(cfg.get("unit") or 1.0)
     if not isin or not assoc or unit <= 0:
         return None
-    query = urllib.parse.urlencode({"isinCd": isin, "associFundCd": assoc})
-    text, enc = _fetch_csv_with_retry(f"{ENDPOINT}?{query}")
+
+    text, enc = _fetch_csv_with_session(opener, isin, assoc)
     reader = csv.DictReader(io.StringIO(text))
     best_date: dt.date | None = None
     best_nav: float | None = None
@@ -128,8 +161,10 @@ def fetch_latest_nav(ticker: str, cfg: dict[str, Any]) -> dict[str, Any] | None:
         if best_date is None or d >= best_date:
             best_date = d
             best_nav = nav_total / unit
+
     if best_date is None or best_nav is None:
         raise ValueError(f"{ticker}: no valid data rows in CSV (encoding={enc})")
+
     return {
         "nav_value": round(best_nav, 4),
         "as_of": best_date.isoformat(),
@@ -137,27 +172,34 @@ def fetch_latest_nav(ticker: str, cfg: dict[str, Any]) -> dict[str, Any] | None:
         "unit_basis": "per_1_unit",
         "max_age_days": int(cfg.get("max_age_days", 3)),
         "updated_at": dt.datetime.now(JST).isoformat(timespec="seconds"),
-        "notes": f"toushin-lib CSV ({enc}), divided by unit={unit:g}",
+        "notes": f"toushin-lib CSV ({enc}, session+referer), divided by unit={unit:g}",
     }
 
 
 def main() -> int:
     doc = _load_existing_snapshots(OUT_PATH)
     entries = doc.setdefault("entries", {})
+    opener = _build_opener()
     updated_count = 0
 
     for ticker, cfg in ETF_MASTER.items():
-        if not str(cfg.get("assoc") or "").strip():
-            print(f"[SKIP] {ticker}: assoc fund code not configured")
+        isin = str(cfg.get("isin") or "").strip()
+        assoc = str(cfg.get("assoc") or "").strip()
+        if not isin or not assoc:
+            print(f"[SKIP] {ticker}: isin or assoc fund code not configured")
             continue
         try:
-            entry = fetch_latest_nav(ticker, cfg)
+            entry = fetch_latest_nav(opener, ticker, cfg)
             if entry:
                 entries[ticker] = entry
                 updated_count += 1
                 print(f"[OK] {ticker}: nav={entry['nav_value']} as_of={entry['as_of']}")
         except Exception as exc:
             print(f"[WARN] {ticker}: {exc} (keep existing snapshot)")
+
+    if updated_count == 0:
+        print("[INFO] no snapshots updated; keeping existing data/nav_snapshots.json untouched")
+        return 0
 
     doc["updated_at"] = dt.datetime.now(JST).isoformat(timespec="seconds")
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -168,4 +210,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
