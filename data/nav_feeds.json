@@ -1,1 +1,25 @@
+{
+  "schema_version": "1.0.0",
+  "updated_at": "2026-12-29T00:00:00+09:00",
+  "feeds": {
+    "1306": {
+      "issuer": "NEXT FUNDS",
+      "type": "json",
+      "url": "",
+      "nav_path": "nav_per_unit",
+      "as_of_path": "as_of",
+      "nav_scale": 1.0,
+      "allow_prev_fallback": true
+    },
+    "1540": {
+      "issuer": "MUFG Trust",
+      "type": "manual_or_feed",
+      "url": "",
+      "nav_path": "nav_per_unit",
+      "as_of_path": "as_of",
+      "nav_scale": 1.0,
+      "allow_prev_fallback": true
+    }
+  }
+}
 
