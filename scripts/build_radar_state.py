@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build data/radar_state.json from config/radar_symbols.json, Yahoo Finance, and NAV sources."""
+"""Build data/radar_state.json from config/radar_symbols.json, Yahoo Finance, and NAV snapshots."""
 
 from __future__ import annotations
 
@@ -12,11 +12,12 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from fetch_nav_gap import resolve_nav_gap
+from fetch_nav_gap import resolve_nav_from_snapshot, resolve_nav_gap
 
 ROOT = Path(__file__).resolve().parent.parent
 SYMBOLS_PATH = ROOT / "config" / "radar_symbols.json"
 NAV_FEEDS_PATH = ROOT / "data" / "nav_feeds.json"
+NAV_SNAPSHOTS_PATH = ROOT / "data" / "nav_snapshots.json"
 OUT_PATH = ROOT / "data" / "radar_state.json"
 
 JST = dt.timezone(dt.timedelta(hours=9))
@@ -71,6 +72,12 @@ def _resolve_calendar_context(today_jst: dt.date) -> dict[str, Any]:
     if is_trading_day and iso in holiday_dates:
         is_trading_day = False
         source = "holidays_jp_v1"
+
+    cal_obj = _load_json_if_exists(ROOT / "data" / "jp_trading_calendar.json", {})
+    days_map = cal_obj.get("days") if isinstance(cal_obj.get("days"), dict) else {}
+    if iso in days_map and str(days_map[iso]) == "0":
+        is_trading_day = False
+        source = "jp_trading_calendar"
 
     jquants_key = (os.environ.get("JQUANTS_API_KEY") or "").strip()
     if jquants_key:
@@ -172,10 +179,19 @@ def main() -> None:
     symbols_cfg = _load_json_if_exists(SYMBOLS_PATH, {"symbols": []})
     raw_symbols = symbols_cfg.get("symbols") or []
     nav_feeds_obj = _load_json_if_exists(NAV_FEEDS_PATH, {})
+    snapshots_obj = _load_json_if_exists(NAV_SNAPSHOTS_PATH, {"entries": {}})
+    snapshot_entries = snapshots_obj.get("entries") if isinstance(snapshots_obj.get("entries"), dict) else {}
     prev_map = _load_prev_watchlist_map(OUT_PATH)
 
     watchlist: list[dict[str, Any]] = []
-    nav_counts = {"ok": 0, "fallback_prev": 0, "error": 0, "missing": 0, "nav_only_no_close": 0}
+    nav_counts = {
+        "ok": 0,
+        "stale_nav": 0,
+        "fallback_prev": 0,
+        "error": 0,
+        "missing": 0,
+        "nav_only_no_close": 0,
+    }
 
     for sym in raw_symbols:
         if not isinstance(sym, dict):
@@ -190,8 +206,19 @@ def main() -> None:
         yf_res = _fetch_yahoo_metrics(yf_ticker) if enabled else {"ok": False, "error": "disabled"}
         last_close = yf_res.get("last_close") if yf_res.get("ok") else None
 
+        snap_entry = snapshot_entries.get(ticker) if isinstance(snapshot_entries.get(ticker), dict) else None
         merged_cfg = _merge_nav_source(sym, nav_feeds_obj)
-        nav_res = resolve_nav_gap(merged_cfg, last_close, prev_row)
+        if snap_entry:
+            nav_res = resolve_nav_from_snapshot(
+                merged_cfg,
+                last_close,
+                cal_ctx["as_of_date"],
+                snap_entry,
+                prev_row,
+            )
+        else:
+            nav_res = resolve_nav_gap(merged_cfg, last_close, prev_row)
+
         status_key = str(nav_res.get("nav_source_status") or "missing")
         nav_counts[status_key] = nav_counts.get(status_key, 0) + 1
 
@@ -212,9 +239,10 @@ def main() -> None:
             "nav_as_of": nav_res.get("nav_as_of"),
             "nav_gap_pct": nav_res.get("nav_gap_pct"),
             "nav_source_status": nav_res.get("nav_source_status"),
+            "nav_stale_days": nav_res.get("nav_stale_days"),
             "nav_gap_threshold_pct": sym.get("nav_gap_threshold_pct", prev_row.get("nav_gap_threshold_pct", 1.0)),
             "flow_flags": prev_row.get("flow_flags") or [],
-            "source_status": "gh_actions_yahoo_chart" if yf_res.get("ok") else "fallback_prev",
+            "source_status": "gh_actions_yahoo_chart" if yf_res.get("ok") else "yahoo_fallback_prev",
         }
         if nav_res.get("nav_error"):
             row["nav_error"] = nav_res["nav_error"]
