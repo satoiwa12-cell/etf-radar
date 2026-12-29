@@ -11,9 +11,18 @@
       "source_type": "toushin_csv",
       "unit_basis": "per_1_unit",
       "max_age_days": 3,
-      "updated_at": "2026-12-29T19:25:26+09:00",
+      "updated_at": "2026-12-29T20:14:24+09:00",
+      "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
+    },
+    "1615": {
+      "nav_value": 653.9,
+      "as_of": "2026-12-28",
+      "source_type": "toushin_csv",
+      "unit_basis": "per_1_unit",
+      "max_age_days": 3,
+      "updated_at": "2026-12-29T20:14:26+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
     }
   },
-  "updated_at": "2026-12-29T19:25:26+09:00"
+  "updated_at": "2026-12-29T20:14:26+09:00"
 }
