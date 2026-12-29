@@ -4,11 +4,11 @@
   "meta": {
     "as_of_date": "2026-12-29",
     "source": "gh_actions_yahoo_chart",
-    "generated_at": "2026-12-29T12:15:10+09:00",
+    "generated_at": "2026-12-29T13:10:04+09:00",
     "regime": "Trend_Calm",
     "regime_source": "gh_actions_yahoo_chart_atr_v1",
     "regime_metrics": {
-      "avg_atr_ratio": 0.601,
+      "avg_atr_ratio": 0.602,
       "max_atr_ratio": 0.77
     },
     "stale_calendar": "weekday_only_v1",
@@ -113,9 +113,9 @@
       "leverage_type": "spot_1x",
       "group": "core_etf",
       "observed_at": "2026-12-29",
-      "atr_recent": 106.4,
-      "atr_20d": 154.8,
-      "atr_ratio": 0.69,
+      "atr_recent": 109.0,
+      "atr_20d": 155.45,
+      "atr_ratio": 0.7,
       "atr_basis": "true_range_sma5_sma20",
       "nav_gap_pct": null,
       "nav_gap_threshold_pct": 1.0,
