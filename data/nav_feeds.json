@@ -1,6 +1,6 @@
 {
   "schema_version": "1.1.0",
-  "updated_at": "2026-12-29T14:54:00+09:00",
+  "updated_at": "2026-12-29T15:32:00+09:00",
   "defaults": {
     "type": "json",
     "nav_scale": 1.0,
@@ -11,25 +11,23 @@
   "feeds": {
     "1306": {
       "issuer": "NEXT FUNDS (Nomura)",
-      "enabled": false,
-      "type": "json",
-      "url": "",
-      "nav_path": "nav",
-      "as_of_path": "as_of",
-      "nav_scale": 1.0,
-      "unit_basis": "per_1_unit",
+      "enabled": true,
+      "type": "regex",
+      "url": "https://nextfunds.jp/lineup/1306/",
+      "regex": "基準価額（100口あたり）[\\s\\S]{0,200}?([0-9,]+(?:\\.[0-9]+)?)",
+      "nav_scale": 0.01,
+      "unit_basis": "per_100_units_scaled_to_1",
       "allow_prev_fallback": true,
-      "notes": "TOPIX連動型。100口表記ソースを叩く場合は nav_scale=0.01 に変更"
+      "notes": "公式HTMLの100口あたり基準価額を0.01倍して1口換算"
     },
     "1489": {
       "issuer": "NEXT FUNDS (Nomura)",
       "enabled": false,
-      "type": "json",
+      "type": "regex",
       "url": "",
-      "nav_path": "nav",
-      "as_of_path": "as_of",
-      "nav_scale": 1.0,
-      "unit_basis": "per_1_unit",
+      "regex": "",
+      "nav_scale": 0.01,
+      "unit_basis": "per_100_units_scaled_to_1",
       "allow_prev_fallback": true
     },
     "1540": {
@@ -46,12 +44,11 @@
     "1570": {
       "issuer": "NEXT FUNDS (Nomura)",
       "enabled": false,
-      "type": "json",
+      "type": "regex",
       "url": "",
-      "nav_path": "nav",
-      "as_of_path": "as_of",
-      "nav_scale": 1.0,
-      "unit_basis": "per_1_unit",
+      "regex": "",
+      "nav_scale": 0.01,
+      "unit_basis": "per_100_units_scaled_to_1",
       "allow_prev_fallback": true
     },
     "200A": {
