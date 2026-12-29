@@ -1,0 +1,9 @@
+{
+  "schema_version": "1.1.0",
+  "policy": {
+    "default_max_age_days": 3,
+    "require_per_1_unit": true
+  },
+  "entries": {},
+  "updated_at": "2026-12-29T17:59:08+09:00"
+}
