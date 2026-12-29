@@ -1,25 +1,80 @@
 {
-  "schema_version": "1.0.0",
-  "updated_at": "2026-12-29T00:00:00+09:00",
+  "schema_version": "1.1.0",
+  "updated_at": "2026-12-29T14:54:00+09:00",
+  "defaults": {
+    "type": "json",
+    "nav_scale": 1.0,
+    "unit_basis": "per_1_unit",
+    "allow_prev_fallback": true,
+    "max_abs_gap_pct": 25.0
+  },
   "feeds": {
     "1306": {
-      "issuer": "NEXT FUNDS",
+      "issuer": "NEXT FUNDS (Nomura)",
+      "enabled": false,
       "type": "json",
       "url": "",
-      "nav_path": "nav_per_unit",
+      "nav_path": "nav",
       "as_of_path": "as_of",
       "nav_scale": 1.0,
+      "unit_basis": "per_1_unit",
+      "allow_prev_fallback": true,
+      "notes": "TOPIX連動型。100口表記ソースを叩く場合は nav_scale=0.01 に変更"
+    },
+    "1489": {
+      "issuer": "NEXT FUNDS (Nomura)",
+      "enabled": false,
+      "type": "json",
+      "url": "",
+      "nav_path": "nav",
+      "as_of_path": "as_of",
+      "nav_scale": 1.0,
+      "unit_basis": "per_1_unit",
       "allow_prev_fallback": true
     },
     "1540": {
       "issuer": "MUFG Trust",
-      "type": "manual_or_feed",
+      "enabled": false,
+      "type": "regex",
       "url": "",
-      "nav_path": "nav_per_unit",
+      "regex": "",
+      "nav_scale": 1.0,
+      "unit_basis": "per_1_unit",
+      "allow_prev_fallback": true,
+      "notes": "現物金。開示形式がHTML/PDFになりやすいため取得安定まで prev 温存"
+    },
+    "1570": {
+      "issuer": "NEXT FUNDS (Nomura)",
+      "enabled": false,
+      "type": "json",
+      "url": "",
+      "nav_path": "nav",
       "as_of_path": "as_of",
       "nav_scale": 1.0,
+      "unit_basis": "per_1_unit",
+      "allow_prev_fallback": true
+    },
+    "200A": {
+      "issuer": "Nomura / Index ETF",
+      "enabled": false,
+      "type": "json",
+      "url": "",
+      "nav_path": "nav",
+      "as_of_path": "as_of",
+      "nav_scale": 1.0,
+      "unit_basis": "per_1_unit",
+      "allow_prev_fallback": true
+    },
+    "2644": {
+      "issuer": "Global X Japan",
+      "enabled": false,
+      "type": "csv",
+      "url": "",
+      "csv_nav_col": "nav",
+      "csv_date_col": "date",
+      "nav_scale": 1.0,
+      "unit_basis": "per_1_unit",
       "allow_prev_fallback": true
     }
   }
 }
-
