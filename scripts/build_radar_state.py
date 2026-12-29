@@ -21,6 +21,7 @@ OUTPUT_PATH = ROOT_DIR / "data" / "radar_state.json"
 CAL_CACHE_PATH = ROOT_DIR / "data" / "jp_trading_calendar.json"
 
 JQUANTS_CALENDAR_URL = "https://api.jquants.com/v2/markets/calendar"
+HOLIDAYS_JP_URL = "https://holidays-jp.github.io/api/v1/date.json"
 
 VALID_ROLES = {
     "index_bull",
@@ -105,11 +106,7 @@ def fetch_jquants_calendar(api_key: str, from_date: date, to_date: date) -> dict
         try:
             with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_SEC) as resp:
                 if resp.status != 200:
-                    body = ""
-                    try:
-                        body = resp.read().decode("utf-8", errors="replace")[:300]
-                    except Exception:
-                        pass
+                    body = resp.read().decode("utf-8", errors="replace")[:300]
                     raise RuntimeError(f"HTTP {resp.status} | body={body}")
                 data = json.loads(resp.read().decode("utf-8"))
             break
@@ -120,6 +117,8 @@ def fetch_jquants_calendar(api_key: str, from_date: date, to_date: date) -> dict
             except Exception:
                 pass
             last_err = RuntimeError(f"HTTP {err.code}: {err.reason} | body={body}")
+            if err.code == 400:
+                break
             if attempt < MAX_RETRIES:
                 time.sleep(RETRY_BACKOFF_SEC * attempt)
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, RuntimeError) as err:
@@ -158,35 +157,81 @@ def fetch_jquants_calendar(api_key: str, from_date: date, to_date: date) -> dict
     return days
 
 
+def build_tse_year_end_holidays(start_year: int, end_year: int) -> dict[str, int]:
+    """TSE year-end/new-year closures outside national holidays (Dec 31, Jan 2, Jan 3)."""
+    days: dict[str, int] = {}
+    for y in range(start_year, end_year + 1):
+        for dt_str in (f"{y}-12-31", f"{y + 1}-01-02", f"{y + 1}-01-03"):
+            days[dt_str] = 0
+    return days
+
+
+def fetch_holidays_jp(from_date: date, to_date: date) -> dict[str, int]:
+    req = urllib.request.Request(HOLIDAYS_JP_URL, headers={"User-Agent": USER_AGENT})
+    last_err: Exception | None = None
+    payload: dict[str, Any] | None = None
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_SEC) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(f"HTTP {resp.status}")
+                payload = json.loads(resp.read().decode("utf-8"))
+            break
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError, RuntimeError) as err:
+            last_err = err
+            if attempt < MAX_RETRIES:
+                time.sleep(RETRY_BACKOFF_SEC * attempt)
+
+    if not isinstance(payload, dict) or not payload:
+        raise RuntimeError(f"Holidays JP fetch failed: {last_err}")
+
+    days: dict[str, int] = {}
+    for dt_str in payload.keys():
+        key = str(dt_str).strip()
+        if len(key) == 10:
+            days[key] = 0
+
+    days.update(build_tse_year_end_holidays(from_date.year - 1, to_date.year + 1))
+    return days
+
+
 def resolve_trading_calendar(reference_date: date) -> tuple[dict[str, int], str]:
     cached = load_calendar_cache(CAL_CACHE_PATH)
-    api_key = (os.environ.get("JQUANTS_API_KEY") or "").strip()
-    if not api_key:
-        if cached:
-            return cached, "jquants_v2_cache_no_key"
-        return {}, "weekday_only_v1"
-
     from_d = reference_date - timedelta(days=30)
     to_d = reference_date + timedelta(days=120)
+
+    api_key = (os.environ.get("JQUANTS_API_KEY") or "").strip()
+    if api_key:
+        try:
+            fetched = fetch_jquants_calendar(api_key, from_d, to_d)
+            merged = dict(cached)
+            merged.update(fetched)
+            save_calendar_cache(CAL_CACHE_PATH, merged, "jquants_v2_markets_calendar", from_d.isoformat(), to_d.isoformat())
+            return merged, "jquants_v2_markets_calendar"
+        except Exception as err:
+            print(f"[WARN] J-Quants calendar skipped/fallback: {err}", file=sys.stderr)
+
     try:
-        fetched = fetch_jquants_calendar(api_key, from_d, to_d)
-        merged = dict(cached)
-        merged.update(fetched)
-        save_calendar_cache(CAL_CACHE_PATH, merged, "jquants_v2_markets_calendar", from_d.isoformat(), to_d.isoformat())
-        return merged, "jquants_v2_markets_calendar"
+        holidays = fetch_holidays_jp(from_d, to_d)
+        merged = dict(holidays)
+        merged.update(cached)
+        save_calendar_cache(CAL_CACHE_PATH, merged, "holidays_jp_v1", from_d.isoformat(), to_d.isoformat())
+        return merged, "holidays_jp_v1"
     except Exception as err:
-        print(f"[WARN] J-Quants calendar fallback: {err}", file=sys.stderr)
+        print(f"[WARN] Holidays JP fallback: {err}", file=sys.stderr)
         if cached:
-            return cached, "jquants_v2_cache_fallback"
-        return {}, "weekday_only_v1"
+            return cached, "jp_calendar_cache_fallback"
+        return build_tse_year_end_holidays(from_d.year - 1, to_d.year + 1), "weekday_only_v1"
 
 
 def is_business_day(d: date, cal_days: dict[str, int]) -> bool:
-    """J-Quants holiday division: 0=non-trading/holiday, 1=trading day, 2=TSE half day. Fallback: Mon-Fri."""
+    """0=non-trading/holiday, 1=trading day, 2=TSE half day. Fallback: Mon-Fri excluding mapped closures."""
+    if d.weekday() >= 5:
+        return False
     div = cal_days.get(d.isoformat())
     if div is not None:
         return div in (1, 2)
-    return d.weekday() < 5
+    return True
 
 
 def count_business_days_between(earlier_str: str | None, later_str: str, cal_days: dict[str, int]) -> int | None:
