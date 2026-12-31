@@ -1,206 +1,321 @@
 #!/usr/bin/env python3
-"""Fetch ETF NAV snapshots from minkabu and MUFG Gold into data/nav_snapshots.json."""
+"""Fetch ETF NAV / indicative NAV sources and compute nav_gap_pct safely."""
 
 from __future__ import annotations
 
+import csv
 import datetime as dt
+import io
 import json
 import re
-import time
-from pathlib import Path
+import urllib.error
+import urllib.request
 from typing import Any
 
-import requests
-from bs4 import BeautifulSoup
-
-ROOT = Path(__file__).resolve().parent.parent
-SNAPSHOT_PATH = ROOT / "data" / "nav_snapshots.json"
-
-JST = dt.timezone(dt.timedelta(hours=9))
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-    )
-}
-MAX_ABS_GAP_PCT = 15.0
-
-TARGET_ETFS: list[dict[str, str]] = [
-    {"code": "1489", "name": "NEXT FUNDS 日経平均高配当株50指数連動型上場投信", "source": "minkabu"},
-    {"code": "1615", "name": "NEXT FUNDS 東証銀行業株価指数連動型上場投信", "source": "minkabu"},
-    {"code": "200A", "name": "NEXT FUNDS 日経半導体株指数連動型上場投信", "source": "minkabu"},
-    {"code": "1540", "name": "純金上場信託（現物国内保管型）", "source": "mufg_gold"},
-]
+USER_AGENT = "Mozilla/5.0 (compatible; etf-radar-bot/1.0)"
+TIMEOUT_SEC = 12
+DEFAULT_MAX_ABS_GAP_PCT = 25.0
 
 
-def _load_existing_entries(path: Path) -> dict[str, dict[str, Any]]:
-    if not path.exists():
-        return {}
+def _extract_by_path(obj: Any, dot_path: str | None) -> Any:
+    if not dot_path:
+        return None
+    cur = obj
+    for part in str(dot_path).split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return None
+    return cur
+
+
+def _to_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        f = float(val)
+        return f if f == f and abs(f) != float("inf") else None
+    cleaned = re.sub(r"[,円\s%]", "", str(val))
+    if not cleaned:
+        return None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-
-    raw_entries = data.get("entries")
-    out: dict[str, dict[str, Any]] = {}
-    if isinstance(raw_entries, dict):
-        for k, v in raw_entries.items():
-            if isinstance(v, dict):
-                code = str(v.get("code") or k).strip().upper()
-                if code:
-                    out[code] = dict(v)
-    elif isinstance(raw_entries, list):
-        for v in raw_entries:
-            if isinstance(v, dict):
-                code = str(v.get("code") or v.get("ticker") or "").strip().upper()
-                if code:
-                    out[code] = dict(v)
-    return out
+        f = float(cleaned)
+        return f if f == f and abs(f) != float("inf") else None
+    except ValueError:
+        return None
 
 
-def fetch_from_minkabu(code: str) -> dict[str, Any] | None:
-    url = f"https://minkabu.jp/stock/{code}"
-    res = requests.get(url, headers=HEADERS, timeout=15)
-    res.raise_for_status()
-    soup = BeautifulSoup(res.text, "html.parser")
+def _parse_iso_date(raw: Any) -> dt.date | None:
+    if not raw:
+        return None
+    s = str(raw).strip()[:10]
+    try:
+        return dt.date.fromisoformat(s)
+    except ValueError:
+        return None
 
-    as_of: str | None = None
-    nav_val: float | None = None
-    gap_pct: float | None = None
 
-    for tr in soup.find_all("tr"):
-        cells = [c.get_text(" ", strip=True) for c in tr.find_all(["th", "td"])]
-        if len(cells) < 2:
+def _http_get_text(url: str) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=TIMEOUT_SEC) as resp:
+        if resp.status != 200:
+            raise RuntimeError(f"HTTP {resp.status}")
+        raw = resp.read()
+    for enc in ("cp932", "utf-8-sig", "utf-8"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
             continue
-        label, val = cells[0], cells[1]
-        if "基準価額" in label:
-            d_m = re.search(r"(\d{4})\.(\d{1,2})\.(\d{1,2})", label)
-            if d_m:
-                as_of = f"{int(d_m.group(1)):04d}-{int(d_m.group(2)):02d}-{int(d_m.group(3)):02d}"
-            p_m = re.search(r"([\d,]+(?:\.\d+)?)", val)
-            if p_m:
-                nav_val = float(p_m.group(1).replace(",", ""))
-        elif "乖離率" in label:
-            g_m = re.search(r"([+-]?\d+(?:\.\d+)?)\s*%", val)
-            if g_m:
-                gap_pct = float(g_m.group(1))
+    return raw.decode("utf-8", errors="replace")
 
-    if nav_val is None or nav_val <= 0 or as_of is None:
-        return None
-    if gap_pct is not None and abs(gap_pct) > MAX_ABS_GAP_PCT:
-        print(f"[{code}] 異常値キャップ超過のため破棄: gap={gap_pct}%")
-        return None
+
+def _parse_nav_from_source(source_cfg: dict[str, Any]) -> tuple[float | None, str | None, dict[str, Any]]:
+    src_type = str(source_cfg.get("type") or "json").strip().lower()
+    url = str(source_cfg.get("url") or "").strip()
+    if not url or src_type not in {"json", "csv", "regex"}:
+        return None, None, {}
+
+    text = _http_get_text(url)
+    scale = _to_float(source_cfg.get("nav_scale"))
+    if scale is None or scale <= 0:
+        scale = 1.0
+
+    if src_type == "json":
+        payload = json.loads(text)
+        nav_raw = _extract_by_path(payload, source_cfg.get("nav_path") or "nav")
+        as_of = _extract_by_path(payload, source_cfg.get("as_of_path") or "as_of")
+        nav = _to_float(nav_raw)
+        diag = {"src_type": "json", "raw_nav": nav, "scale": scale}
+        return (nav * scale if nav is not None else None), (str(as_of) if as_of else None), diag
+
+    if src_type == "csv":
+        reader = csv.DictReader(io.StringIO(text))
+        nav_col = str(source_cfg.get("csv_nav_col") or "nav")
+        date_col = str(source_cfg.get("csv_date_col") or "date")
+        last_row: dict[str, str] | None = None
+        for row in reader:
+            last_row = row
+        if not last_row:
+            return None, None, {"src_type": "csv", "raw_nav": None, "scale": scale}
+        nav = _to_float(last_row.get(nav_col))
+        as_of = (last_row.get(date_col) or "").strip() or None
+        diag = {"src_type": "csv", "raw_nav": nav, "scale": scale}
+        return (nav * scale if nav is not None else None), as_of, diag
+
+    pattern = str(source_cfg.get("regex") or "").strip()
+    if not pattern:
+        return None, None, {"src_type": "regex", "raw_nav": None, "scale": scale}
+    m = re.search(pattern, text)
+    if not m:
+        return None, None, {"src_type": "regex", "raw_nav": None, "scale": scale}
+    nav = _to_float(m.group(1))
+    diag = {"src_type": "regex", "raw_nav": nav, "scale": scale}
+    return (nav * scale if nav is not None else None), None, diag
+
+
+def resolve_nav_from_snapshot(
+    symbol_cfg: dict[str, Any],
+    market_close: float | None,
+    as_of_date: str,
+    snapshot_entry: dict[str, Any] | None,
+    prev_row: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Evaluate NAV snapshot against market_close and as_of_date with stale_nav awareness."""
+    prev_nav = _to_float((prev_row or {}).get("nav_value"))
+    prev_as_of = (prev_row or {}).get("nav_as_of")
+    prev_gap = _to_float((prev_row or {}).get("nav_gap_pct"))
+
+    source_cfg = symbol_cfg.get("nav_source") if isinstance(symbol_cfg.get("nav_source"), dict) else {}
+    allow_prev = bool(source_cfg.get("allow_prev_fallback", True))
+    max_abs_gap = _to_float(source_cfg.get("max_abs_gap_pct"))
+    if max_abs_gap is None or max_abs_gap <= 0:
+        max_abs_gap = DEFAULT_MAX_ABS_GAP_PCT
+
+    snap_nav = _to_float((snapshot_entry or {}).get("nav_value"))
+    snap_as_of = (snapshot_entry or {}).get("as_of")
+    max_age_days = int(_to_float((snapshot_entry or {}).get("max_age_days")) or 3)
+
+    if snap_nav is None or snap_nav <= 0:
+        if allow_prev and prev_gap is not None:
+            return {
+                "nav_value": prev_nav,
+                "nav_as_of": prev_as_of,
+                "nav_gap_pct": prev_gap,
+                "nav_source_status": "fallback_prev",
+                "nav_stale_days": None,
+            }
+        return {
+            "nav_value": None,
+            "nav_as_of": None,
+            "nav_gap_pct": None,
+            "nav_source_status": "missing",
+            "nav_stale_days": None,
+        }
+
+    ref_d = _parse_iso_date(as_of_date)
+    nav_d = _parse_iso_date(snap_as_of)
+    age_days = (ref_d - nav_d).days if (ref_d and nav_d) else None
+    is_older_than_ref = age_days is not None and age_days > 0
+    is_expired = age_days is not None and age_days > max_age_days
+
+    if market_close is None or market_close <= 0:
+        return {
+            "nav_value": round(snap_nav, 4),
+            "nav_as_of": snap_as_of,
+            "nav_gap_pct": prev_gap if allow_prev else None,
+            "nav_source_status": "stale_nav" if is_older_than_ref else "nav_only_no_close",
+            "nav_stale_days": age_days,
+        }
+
+    ratio = market_close / snap_nav
+    if not (0.5 <= ratio <= 2.0):
+        err = f"scale mismatch (close={market_close}, nav={snap_nav:.4f}, ratio={ratio:.4f})"
+        if allow_prev and prev_gap is not None:
+            return {
+                "nav_value": prev_nav,
+                "nav_as_of": prev_as_of,
+                "nav_gap_pct": prev_gap,
+                "nav_source_status": "fallback_prev",
+                "nav_stale_days": age_days,
+                "nav_error": err,
+            }
+        return {
+            "nav_value": None,
+            "nav_as_of": snap_as_of,
+            "nav_gap_pct": None,
+            "nav_source_status": "error",
+            "nav_stale_days": age_days,
+            "nav_error": err,
+        }
+
+    gap_pct = round((market_close - snap_nav) / snap_nav * 100.0, 2)
+    if abs(gap_pct) > max_abs_gap:
+        err = f"gap exceeds cap ({gap_pct:.2f}% > {max_abs_gap}%)"
+        if allow_prev and prev_gap is not None:
+            return {
+                "nav_value": prev_nav,
+                "nav_as_of": prev_as_of,
+                "nav_gap_pct": prev_gap,
+                "nav_source_status": "fallback_prev",
+                "nav_stale_days": age_days,
+                "nav_error": err,
+            }
+        return {
+            "nav_value": None,
+            "nav_as_of": snap_as_of,
+            "nav_gap_pct": None,
+            "nav_source_status": "error",
+            "nav_stale_days": age_days,
+            "nav_error": err,
+        }
+
+    if is_older_than_ref:
+        use_gap = prev_gap if (is_expired and allow_prev and prev_gap is not None) else gap_pct
+        out: dict[str, Any] = {
+            "nav_value": round(snap_nav, 4),
+            "nav_as_of": snap_as_of,
+            "nav_gap_pct": use_gap,
+            "nav_source_status": "stale_nav",
+            "nav_stale_days": age_days,
+        }
+        if is_expired:
+            out["nav_error"] = f"NAV snapshot older than max_age_days ({age_days}d > {max_age_days}d)"
+        return out
 
     return {
-        "code": code,
-        "as_of": as_of,
-        "nav": nav_val,
+        "nav_value": round(snap_nav, 4),
+        "nav_as_of": snap_as_of,
         "nav_gap_pct": gap_pct,
-        "source": "minkabu",
+        "nav_source_status": "ok",
+        "nav_stale_days": 0 if age_days == 0 else age_days,
     }
 
 
-def fetch_from_mufg_gold(code: str) -> dict[str, Any] | None:
-    host = "https://kikinzoku.tr.mufg.jp"
-    url = f"{host}/ja/index.html"
-    res = requests.get(url, headers=HEADERS, timeout=15)
-    res.raise_for_status()
-    res.encoding = res.apparent_encoding
-    soup = BeautifulSoup(res.text, "html.parser")
+def resolve_nav_gap(
+    symbol_cfg: dict[str, Any],
+    market_close: float | None,
+    prev_row: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return nav_value, nav_as_of, nav_gap_pct, nav_source_status, and optional nav_error."""
+    prev_nav = _to_float((prev_row or {}).get("nav_value"))
+    prev_as_of = (prev_row or {}).get("nav_as_of")
+    prev_gap = _to_float((prev_row or {}).get("nav_gap_pct"))
 
-    full_text = soup.get_text(" ", strip=True)
-    d_m = re.search(r"(\d{4})年(\d{1,2})月(\d{1,2})日", full_text)
-    as_of = (
-        f"{int(d_m.group(1)):04d}-{int(d_m.group(2)):02d}-{int(d_m.group(3)):02d}"
-        if d_m
-        else None
+    source_cfg = symbol_cfg.get("nav_source")
+    enabled = bool(
+        isinstance(source_cfg, dict)
+        and source_cfg.get("enabled", True)
+        and str(source_cfg.get("url") or "").strip()
     )
+    allow_prev = True if not isinstance(source_cfg, dict) else bool(source_cfg.get("allow_prev_fallback", True))
+    max_abs_gap = _to_float((source_cfg or {}).get("max_abs_gap_pct")) if isinstance(source_cfg, dict) else None
+    if max_abs_gap is None or max_abs_gap <= 0:
+        max_abs_gap = DEFAULT_MAX_ABS_GAP_PCT
 
-    for tr in soup.find_all("tr"):
-        cells = [c.get_text(strip=True) for c in tr.find_all(["td", "th"])]
-        if not (cells and any(code == c for c in cells)):
-            continue
-
-        official_gap: float | None = None
-        for c in cells:
-            clean_pct = c.replace("＋", "+").replace("－", "-").replace("▲", "-")
-            m_pct = re.match(r"^([+-]?\d+(?:\.\d+)?)\s*%$", clean_pct)
-            if m_pct:
-                official_gap = float(m_pct.group(1))
-                break
-
-        prices: list[float] = []
-        for c in cells:
-            if c == code or c.startswith(("+", "-", "＋", "－", "▲")) or "%" in c:
-                continue
-            clean_num = c.replace(",", "").replace("円", "")
-            if re.match(r"^\d+(?:\.\d+)?$", clean_num):
-                val = float(clean_num)
-                if val > 3000:
-                    prices.append(val)
-
-        if len(prices) >= 2 and official_gap is not None and as_of is not None:
-            market_p, nav_p = prices[0], prices[1]
-            if nav_p <= 0:
-                continue
-            calc_gap = round((market_p - nav_p) / nav_p * 100, 2)
-            if abs(calc_gap - official_gap) <= 0.05 and abs(official_gap) <= MAX_ABS_GAP_PCT:
-                return {
-                    "code": code,
-                    "as_of": as_of,
-                    "nav": nav_p,
-                    "market_price": market_p,
-                    "nav_gap_pct": official_gap,
-                    "source": "mufg_gold",
-                }
-            print(
-                f"[{code}] 二重検証不一致のため破棄: "
-                f"calc={calc_gap}%, official={official_gap}%, prices={prices}"
-            )
-            return None
-
-    return None
-
-
-def main() -> None:
-    entries = _load_existing_entries(SNAPSHOT_PATH)
-    updated_count = 0
-
-    for item in TARGET_ETFS:
-        code = item["code"].upper()
+    if enabled:
         try:
-            rec = (
-                fetch_from_minkabu(code)
-                if item["source"] == "minkabu"
-                else fetch_from_mufg_gold(code)
-            )
-            if rec:
-                prev = entries.get(code) or {}
-                entries[code] = {**prev, **rec, "name": item["name"]}
-                updated_count += 1
-                print(f"[{code}] 更新成功: {rec}")
-            else:
-                print(f"[{code}] 取得失敗・異常値のため既存データを温存")
-        except Exception as err:
-            print(f"[{code}] 通信エラー（既存温存）: {err}")
-        time.sleep(2)
+            nav_val, nav_as_of, diag = _parse_nav_from_source(source_cfg)
+            if nav_val is None or nav_val <= 0:
+                raise ValueError(f"parsed NAV is missing or non-positive (diag={diag})")
+            if market_close is None or market_close <= 0:
+                return {
+                    "nav_value": round(nav_val, 4),
+                    "nav_as_of": nav_as_of,
+                    "nav_gap_pct": prev_gap if allow_prev else None,
+                    "nav_source_status": "nav_only_no_close",
+                    "nav_stale_days": None,
+                }
+            ratio = market_close / nav_val
+            if not (0.5 <= ratio <= 2.0):
+                raise ValueError(
+                    f"scale mismatch suspected (close={market_close}, nav={nav_val:.4f}, "
+                    f"ratio={ratio:.4f}, raw_nav={diag.get('raw_nav')}, scale={diag.get('scale')})"
+                )
+            gap_pct = (market_close - nav_val) / nav_val * 100.0
+            if abs(gap_pct) > max_abs_gap:
+                raise ValueError(
+                    f"gap exceeds sanity cap ({gap_pct:.2f}% > {max_abs_gap}%, "
+                    f"close={market_close}, nav={nav_val:.4f}, ratio={ratio:.4f})"
+                )
+            return {
+                "nav_value": round(nav_val, 4),
+                "nav_as_of": nav_as_of,
+                "nav_gap_pct": round(gap_pct, 2),
+                "nav_source_status": "ok",
+                "nav_stale_days": None,
+            }
+        except (urllib.error.URLError, TimeoutError, ValueError, KeyError, json.JSONDecodeError, RuntimeError) as err:
+            if allow_prev and prev_gap is not None:
+                return {
+                    "nav_value": prev_nav,
+                    "nav_as_of": prev_as_of,
+                    "nav_gap_pct": prev_gap,
+                    "nav_source_status": "fallback_prev",
+                    "nav_stale_days": None,
+                    "nav_error": str(err),
+                }
+            return {
+                "nav_value": None,
+                "nav_as_of": None,
+                "nav_gap_pct": None,
+                "nav_source_status": "error",
+                "nav_stale_days": None,
+                "nav_error": str(err),
+            }
 
-    if updated_count == 0:
-        print("有効な更新データが0件のため、既存ファイルを変更せず終了します。")
-        return
+    if allow_prev and prev_gap is not None:
+        return {
+            "nav_value": prev_nav,
+            "nav_as_of": prev_as_of,
+            "nav_gap_pct": prev_gap,
+            "nav_source_status": "fallback_prev",
+            "nav_stale_days": None,
+        }
 
-    SNAPSHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "schema_version": "1.0.0",
-        "updated_at": dt.datetime.now(JST).isoformat(),
-        "entries": entries,
+    return {
+        "nav_value": None,
+        "nav_as_of": None,
+        "nav_gap_pct": None,
+        "nav_source_status": "missing",
+        "nav_stale_days": None,
     }
-    SNAPSHOT_PATH.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    print(f"完了: {updated_count}銘柄を更新し {SNAPSHOT_PATH} に保存しました。")
-
-
-if __name__ == "__main__":
-    main()
