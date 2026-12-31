@@ -122,7 +122,7 @@
     {
       "ticker": "7203",
       "yf": "7203.T",
-      "name": "7203",
+      "name": "トヨタ自動車",
       "role": "sector_cycle",
       "leverage_type": "spot_1x",
       "group": "sector_watch",
