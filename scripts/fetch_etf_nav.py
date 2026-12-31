@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Fetch ETF NAV snapshots from minkabu and MUFG Gold into data/nav_snapshots.json."""
+"""Fetch 1540 ETF NAV snapshot from MUFG Gold into data/nav_snapshots.json."""
 
 from __future__ import annotations
 
 import datetime as dt
 import json
 import re
-import time
 from pathlib import Path
 from typing import Any
 
@@ -24,83 +23,69 @@ HEADERS = {
     )
 }
 MAX_ABS_GAP_PCT = 15.0
+DEFAULT_POLICY: dict[str, Any] = {
+    "default_max_age_days": 3,
+    "require_per_1_unit": True,
+}
 
 TARGET_ETFS: list[dict[str, str]] = [
-    {"code": "1489", "name": "NEXT FUNDS 日経平均高配当株50指数連動型上場投信", "source": "minkabu"},
-    {"code": "1615", "name": "NEXT FUNDS 東証銀行業株価指数連動型上場投信", "source": "minkabu"},
-    {"code": "200A", "name": "NEXT FUNDS 日経半導体株指数連動型上場投信", "source": "minkabu"},
-    {"code": "1540", "name": "純金上場信託（現物国内保管型）", "source": "mufg_gold"},
+    {
+        "code": "1540",
+        "name": "純金上場信託（現物国内保管型）",
+        "source": "mufg_gold",
+    },
 ]
 
 
-def _load_existing_entries(path: Path) -> dict[str, dict[str, Any]]:
+def _load_snapshot_doc(path: Path) -> dict[str, Any]:
     if not path.exists():
-        return {}
+        return {
+            "schema_version": "1.1.0",
+            "policy": dict(DEFAULT_POLICY),
+            "entries": {},
+        }
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
-        return {}
+        return {
+            "schema_version": "1.1.0",
+            "policy": dict(DEFAULT_POLICY),
+            "entries": {},
+        }
+
+    schema_version = str(data.get("schema_version") or "1.1.0").strip()
+    if schema_version == "1.0.0":
+        schema_version = "1.1.0"
+
+    raw_policy = data.get("policy")
+    policy = dict(DEFAULT_POLICY)
+    if isinstance(raw_policy, dict):
+        policy.update(raw_policy)
 
     raw_entries = data.get("entries")
-    out: dict[str, dict[str, Any]] = {}
+    entries: dict[str, dict[str, Any]] = {}
     if isinstance(raw_entries, dict):
         for k, v in raw_entries.items():
             if isinstance(v, dict):
                 code = str(v.get("code") or k).strip().upper()
                 if code:
-                    out[code] = dict(v)
+                    entries[code] = dict(v)
     elif isinstance(raw_entries, list):
         for v in raw_entries:
             if isinstance(v, dict):
                 code = str(v.get("code") or v.get("ticker") or "").strip().upper()
                 if code:
-                    out[code] = dict(v)
-    return out
-
-
-def fetch_from_minkabu(code: str) -> dict[str, Any] | None:
-    url = f"https://minkabu.jp/stock/{code}"
-    res = requests.get(url, headers=HEADERS, timeout=15)
-    res.raise_for_status()
-    soup = BeautifulSoup(res.text, "html.parser")
-
-    as_of: str | None = None
-    nav_val: float | None = None
-    gap_pct: float | None = None
-
-    for tr in soup.find_all("tr"):
-        cells = [c.get_text(" ", strip=True) for c in tr.find_all(["th", "td"])]
-        if len(cells) < 2:
-            continue
-        label, val = cells[0], cells[1]
-        if "基準価額" in label:
-            d_m = re.search(r"(\d{4})\.(\d{1,2})\.(\d{1,2})", label)
-            if d_m:
-                as_of = f"{int(d_m.group(1)):04d}-{int(d_m.group(2)):02d}-{int(d_m.group(3)):02d}"
-            p_m = re.search(r"([\d,]+(?:\.\d+)?)", val)
-            if p_m:
-                nav_val = float(p_m.group(1).replace(",", ""))
-        elif "乖離率" in label:
-            g_m = re.search(r"([+-]?\d+(?:\.\d+)?)\s*%", val)
-            if g_m:
-                gap_pct = float(g_m.group(1))
-
-    if nav_val is None or nav_val <= 0 or as_of is None:
-        return None
-    if gap_pct is not None and abs(gap_pct) > MAX_ABS_GAP_PCT:
-        print(f"[{code}] 異常値キャップ超過のため破棄: gap={gap_pct}%")
-        return None
+                    entries[code] = dict(v)
 
     return {
-        "code": code,
-        "as_of": as_of,
-        "nav": nav_val,
-        "nav_gap_pct": gap_pct,
-        "source": "minkabu",
+        "schema_version": schema_version,
+        "policy": policy,
+        "entries": entries,
     }
 
 
 def fetch_from_mufg_gold(code: str) -> dict[str, Any] | None:
+    """三菱UFJ信託（金の果実）から二重検証付きで1540を取得する。"""
     host = "https://kikinzoku.tr.mufg.jp"
     url = f"{host}/ja/index.html"
     res = requests.get(url, headers=HEADERS, timeout=15)
@@ -149,9 +134,11 @@ def fetch_from_mufg_gold(code: str) -> dict[str, Any] | None:
                     "code": code,
                     "as_of": as_of,
                     "nav": nav_p,
+                    "nav_value": nav_p,
                     "market_price": market_p,
                     "nav_gap_pct": official_gap,
                     "source": "mufg_gold",
+                    "per_1_unit": True,
                 }
             print(
                 f"[{code}] 二重検証不一致のため破棄: "
@@ -163,27 +150,27 @@ def fetch_from_mufg_gold(code: str) -> dict[str, Any] | None:
 
 
 def main() -> None:
-    entries = _load_existing_entries(SNAPSHOT_PATH)
+    doc = _load_snapshot_doc(SNAPSHOT_PATH)
+    entries: dict[str, dict[str, Any]] = doc["entries"]
     updated_count = 0
 
     for item in TARGET_ETFS:
         code = item["code"].upper()
         try:
-            rec = (
-                fetch_from_minkabu(code)
-                if item["source"] == "minkabu"
-                else fetch_from_mufg_gold(code)
-            )
+            rec = fetch_from_mufg_gold(code)
             if rec:
                 prev = entries.get(code) or {}
-                entries[code] = {**prev, **rec, "name": item["name"]}
+                merged = {**prev, **rec, "name": item["name"]}
+                if "max_age_days" not in merged:
+                    merged["max_age_days"] = doc["policy"].get("default_max_age_days", 3)
+                merged["updated_at"] = dt.datetime.now(JST).isoformat()
+                entries[code] = merged
                 updated_count += 1
                 print(f"[{code}] 更新成功: {rec}")
             else:
                 print(f"[{code}] 取得失敗・異常値のため既存データを温存")
         except Exception as err:
             print(f"[{code}] 通信エラー（既存温存）: {err}")
-        time.sleep(2)
 
     if updated_count == 0:
         print("有効な更新データが0件のため、既存ファイルを変更せず終了します。")
@@ -191,7 +178,8 @@ def main() -> None:
 
     SNAPSHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
     payload = {
-        "schema_version": "1.0.0",
+        "schema_version": doc["schema_version"],
+        "policy": doc["policy"],
         "updated_at": dt.datetime.now(JST).isoformat(),
         "entries": entries,
     }
@@ -204,4 +192,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
