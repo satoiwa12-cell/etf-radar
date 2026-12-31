@@ -33,6 +33,11 @@ ETF_MASTER: dict[str, dict[str, Any]] = {
     "1489": {"isin": "JP3048390003", "assoc": "01314172", "unit": 100, "max_age_days": 3},
     "1615": {"isin": "JP3040170007", "assoc": "01315024", "unit": 100, "max_age_days": 3},
     "200A": {"isin": "JP3050420003", "assoc": "01311246", "unit": 100, "max_age_days": 3},
+    "2644": {"isin": "JP3049360005", "assoc": "B5311219", "unit": 100, "max_age_days": 3},
+    "2243": {"isin": "JP3049860004", "assoc": "B5311234", "unit": 100, "max_age_days": 3},
+    "1357": {"isin": "JP3047780006", "assoc": "01313147", "unit": 100, "max_age_days": 3},
+    "1570": {"isin": "JP3047460005", "assoc": "01315124", "unit": 100, "max_age_days": 3},
+    "1343": {"isin": "JP3047010008", "assoc": "01314089", "unit": 100, "max_age_days": 3},
 }
 
 _ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{10}$")
