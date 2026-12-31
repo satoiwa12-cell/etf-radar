@@ -6,6 +6,19 @@
     "is_trading_day": false,
     "calendar_source": "jp_trading_calendar",
     "source": "gh_actions_yahoo_chart",
+    "active_tickers": [
+      "200A",
+      "2644",
+      "1540",
+      "1357",
+      "1615",
+      "2243",
+      "1570",
+      "1489",
+      "1343",
+      "1306"
+    ],
+    "disabled_count": 0,
     "nav_counts": {
       "ok": 0,
       "stale_nav": 4,
@@ -14,7 +27,7 @@
       "missing": 6,
       "nav_only_no_close": 0
     },
-    "updated_at": "2026-12-31T14:12:52.968682+09:00"
+    "updated_at": "2026-12-31T14:18:16.824407+09:00"
   },
   "thresholds": {
     "atr_high_ratio": 1.5,
