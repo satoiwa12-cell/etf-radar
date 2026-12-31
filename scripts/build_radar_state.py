@@ -67,6 +67,78 @@ def _should_inherit_flow_flags(enabled: bool, prev_row: dict[str, Any]) -> list[
     return [str(f) for f in flags if isinstance(f, str)]
 
 
+def _normalize_code_key(raw_code: Any) -> str:
+    s = str(raw_code or "").strip().upper()
+    if len(s) == 5 and s.endswith("0"):
+        return s[:4]
+    return s
+
+
+def _fetch_jquants_name_map(tickers: list[str], timeout: int = 10) -> dict[str, str]:
+    api_key = (os.environ.get("JQUANTS_API_KEY") or "").strip()
+    if not api_key or not tickers:
+        return {}
+    wanted = {_normalize_code_key(t) for t in tickers if str(t).strip()}
+    if not wanted:
+        return {}
+
+    url = "https://api.jquants.com/v2/equities/master"
+    try:
+        req = urllib.request.Request(url, headers={"x-api-key": api_key})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        rows = payload.get("data") or payload.get("info") or []
+        if not isinstance(rows, list):
+            return {}
+        out: dict[str, str] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            raw_code = row.get("Code") or row.get("code") or row.get("LocalCode") or ""
+            key = _normalize_code_key(raw_code)
+            if key not in wanted:
+                continue
+            name = (
+                row.get("CompanyName")
+                or row.get("CoName")
+                or row.get("Name")
+                or row.get("CompanyNameEnglish")
+                or ""
+            )
+            cleaned = str(name).strip()
+            if cleaned:
+                out[key] = cleaned
+        return out
+    except Exception:
+        return {}
+
+
+def _resolve_symbol_name(
+    ticker: str,
+    sym: dict[str, Any],
+    raw_prev: dict[str, Any],
+    jq_names: dict[str, str],
+    yf_res: dict[str, Any],
+) -> str:
+    sym_name = str(sym.get("name") or "").strip()
+    if sym_name and sym_name.upper() != ticker:
+        return sym_name
+
+    jq_name = str(jq_names.get(_normalize_code_key(ticker)) or "").strip()
+    if jq_name:
+        return jq_name
+
+    yf_name = str(yf_res.get("meta_name") or "").strip()
+    if yf_name:
+        return yf_name
+
+    prev_name = str(raw_prev.get("name") or "").strip()
+    if prev_name and prev_name.upper() != ticker:
+        return prev_name
+
+    return ticker
+
+
 def _resolve_calendar_context(today_jst: dt.date) -> dict[str, Any]:
     iso = today_jst.isoformat()
     source = "weekday_fallback"
@@ -131,7 +203,10 @@ def _fetch_yahoo_metrics(yf_ticker: str) -> dict[str, Any]:
         data = _http_get_json(url, timeout=12)
         result = ((data.get("chart") or {}).get("result") or [None])[0]
         if not result:
-            return {"ok": False, "error": "empty chart result"}
+            return {"ok": False, "error": "empty chart result", "meta_name": None}
+        meta = result.get("meta") if isinstance(result.get("meta"), dict) else {}
+        meta_name = str(meta.get("longName") or meta.get("shortName") or "").strip() or None
+
         timestamps = result.get("timestamp") or []
         quote = (((result.get("indicators") or {}).get("quote")) or [{}])[0]
         highs = quote.get("high") or []
@@ -147,7 +222,7 @@ def _fetch_yahoo_metrics(yf_ticker: str) -> dict[str, Any]:
             last_date = dt.datetime.fromtimestamp(int(ts), tz=JST).date().isoformat()
 
         if not candles:
-            return {"ok": False, "error": "no valid candles"}
+            return {"ok": False, "error": "no valid candles", "meta_name": meta_name}
 
         atr_recent = _compute_atr(candles, 14)
         atr_20d = _compute_atr(candles[-21:], 14) if len(candles) >= 22 else atr_recent
@@ -158,9 +233,10 @@ def _fetch_yahoo_metrics(yf_ticker: str) -> dict[str, Any]:
             "last_close": last_close,
             "atr_recent": atr_recent,
             "atr_20d": atr_20d,
+            "meta_name": meta_name,
         }
     except (urllib.error.URLError, TimeoutError, ValueError, KeyError, json.JSONDecodeError) as err:
-        return {"ok": False, "error": str(err)}
+        return {"ok": False, "error": str(err), "meta_name": None}
 
 
 def _merge_nav_source(sym_cfg: dict[str, Any], feeds_obj: dict[str, Any]) -> dict[str, Any]:
@@ -200,6 +276,13 @@ def main() -> None:
     }
     prev_map = _load_prev_watchlist_map(OUT_PATH)
 
+    candidate_tickers = [
+        str(sym.get("ticker") or "").strip().upper()
+        for sym in raw_symbols
+        if isinstance(sym, dict) and sym.get("ticker")
+    ]
+    jq_names = _fetch_jquants_name_map(candidate_tickers)
+
     watchlist: list[dict[str, Any]] = []
     active_tickers: list[str] = []
     disabled_count = 0
@@ -224,11 +307,10 @@ def main() -> None:
         yf_ticker = str(sym.get("yf") or f"{ticker}.T").strip()
 
         raw_prev = prev_map.get(ticker) or {}
-        # Once removed from the prior active set and re-added later, avoid inheriting stale metrics/flags.
         is_readded = bool(prev_active_tickers) and (ticker not in prev_active_tickers)
         prev_row = {} if is_readded else raw_prev
 
-        yf_res = _fetch_yahoo_metrics(yf_ticker) if enabled else {"ok": False, "error": "disabled"}
+        yf_res = _fetch_yahoo_metrics(yf_ticker) if enabled else {"ok": False, "error": "disabled", "meta_name": None}
         last_close = yf_res.get("last_close") if yf_res.get("ok") else None
 
         snap_entry = snapshot_entries.get(ticker) if isinstance(snapshot_entries.get(ticker), dict) else None
@@ -255,10 +337,12 @@ def main() -> None:
         status_key = str(nav_res.get("nav_source_status") or "missing")
         nav_counts[status_key] = nav_counts.get(status_key, 0) + 1
 
+        resolved_name = _resolve_symbol_name(ticker, sym, raw_prev, jq_names, yf_res)
+
         row: dict[str, Any] = {
             "ticker": ticker,
             "yf": yf_ticker,
-            "name": sym.get("name") or raw_prev.get("name") or ticker,
+            "name": resolved_name,
             "role": sym.get("role") or raw_prev.get("role") or "sector_cycle",
             "leverage_type": sym.get("leverage_type") or raw_prev.get("leverage_type") or "spot_1x",
             "group": sym.get("group") or raw_prev.get("group") or "core_etf",
