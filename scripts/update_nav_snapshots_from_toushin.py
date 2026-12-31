@@ -8,6 +8,7 @@ import datetime as dt
 import http.cookiejar
 import io
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -21,6 +22,11 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT_PATH = ROOT / "data" / "nav_snapshots.json"
 JST = dt.timezone(dt.timedelta(hours=9))
 
+DEFAULT_POLICY: dict[str, Any] = {
+    "default_max_age_days": 3,
+    "require_per_1_unit": True,
+}
+
 # Verify each code against actual HTTP 200 CSV responses before enabling in bulk.
 ETF_MASTER: dict[str, dict[str, Any]] = {
     "1306": {"isin": "JP3027630007", "assoc": "01312017", "unit": 100, "max_age_days": 3},
@@ -28,6 +34,9 @@ ETF_MASTER: dict[str, dict[str, Any]] = {
     "1615": {"isin": "JP3040170007", "assoc": "01315024", "unit": 100, "max_age_days": 3},
     "200A": {"isin": "JP3050420003", "assoc": "01311246", "unit": 100, "max_age_days": 3},
 }
+
+_ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{10}$")
+_ASSOC_RE = re.compile(r"^\d{8}$")
 
 
 def _decode_bytes(raw: bytes) -> tuple[str, str]:
@@ -62,6 +71,30 @@ def _parse_float(raw_val: str | None) -> float | None:
         return None
 
 
+def _validate_master_cfg(ticker: str, cfg: dict[str, Any]) -> tuple[str, str, float, int] | None:
+    isin = str(cfg.get("isin") or "").strip().upper()
+    assoc = str(cfg.get("assoc") or "").strip()
+    try:
+        unit = float(cfg.get("unit"))
+    except (TypeError, ValueError):
+        unit = 0.0
+    try:
+        max_age_days = int(cfg.get("max_age_days", DEFAULT_POLICY["default_max_age_days"]))
+    except (TypeError, ValueError):
+        max_age_days = int(DEFAULT_POLICY["default_max_age_days"])
+
+    if not _ISIN_RE.match(isin):
+        print(f"[SKIP] {ticker}: invalid isin '{isin}'")
+        return None
+    if not _ASSOC_RE.match(assoc):
+        print(f"[SKIP] {ticker}: invalid assoc '{assoc}'")
+        return None
+    if unit <= 0:
+        print(f"[SKIP] {ticker}: invalid unit '{unit}'")
+        return None
+    return isin, assoc, unit, max(1, max_age_days)
+
+
 def _build_opener() -> urllib.request.OpenerDirector:
     cj = http.cookiejar.CookieJar()
     return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
@@ -90,7 +123,6 @@ def _fetch_csv_with_session(
                 with opener.open(detail_req, timeout=timeout):
                     pass
             except Exception:
-                # Proceed to CSV attempt even if detail warmup is non-fatal.
                 pass
 
             csv_headers = {
@@ -115,10 +147,17 @@ def _fetch_csv_with_session(
     raise RuntimeError(f"fetch failed: {last_err}")
 
 
+def _normalize_schema_version(raw_version: Any) -> str:
+    ver = str(raw_version or "1.1.0").strip()
+    if ver in ("", "1.0.0"):
+        return "1.1.0"
+    return ver
+
+
 def _load_existing_snapshots(path: Path) -> dict[str, Any]:
     default_doc: dict[str, Any] = {
         "schema_version": "1.1.0",
-        "policy": {"default_max_age_days": 3, "require_per_1_unit": True},
+        "policy": dict(DEFAULT_POLICY),
         "entries": {},
     }
     if not path.exists():
@@ -127,8 +166,29 @@ def _load_existing_snapshots(path: Path) -> dict[str, Any]:
         parsed = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(parsed, dict):
             raise ValueError("root is not object")
-        if not isinstance(parsed.get("entries"), dict):
-            parsed["entries"] = {}
+
+        policy = dict(DEFAULT_POLICY)
+        if isinstance(parsed.get("policy"), dict):
+            policy.update(parsed["policy"])
+
+        raw_entries = parsed.get("entries")
+        entries: dict[str, dict[str, Any]] = {}
+        if isinstance(raw_entries, dict):
+            for k, v in raw_entries.items():
+                if isinstance(v, dict):
+                    code = str(v.get("code") or k).strip().upper()
+                    if code:
+                        entries[code] = dict(v)
+        elif isinstance(raw_entries, list):
+            for v in raw_entries:
+                if isinstance(v, dict):
+                    code = str(v.get("code") or v.get("ticker") or "").strip().upper()
+                    if code:
+                        entries[code] = dict(v)
+
+        parsed["schema_version"] = _normalize_schema_version(parsed.get("schema_version"))
+        parsed["policy"] = policy
+        parsed["entries"] = entries
         return parsed
     except Exception as exc:
         backup = path.with_suffix(".json.corrupt.bak")
@@ -140,13 +200,12 @@ def _load_existing_snapshots(path: Path) -> dict[str, Any]:
         return default_doc
 
 
-def fetch_latest_nav(opener: urllib.request.OpenerDirector, ticker: str, cfg: dict[str, Any]) -> dict[str, Any] | None:
-    isin = str(cfg.get("isin") or "").strip()
-    assoc = str(cfg.get("assoc") or "").strip()
-    unit = float(cfg.get("unit") or 1.0)
-    if not isin or not assoc or unit <= 0:
-        return None
-
+def fetch_latest_nav(
+    opener: urllib.request.OpenerDirector,
+    ticker: str,
+    validated: tuple[str, str, float, int],
+) -> dict[str, Any]:
+    isin, assoc, unit, max_age_days = validated
     text, enc = _fetch_csv_with_session(opener, isin, assoc)
     reader = csv.DictReader(io.StringIO(text))
     best_date: dt.date | None = None
@@ -166,11 +225,13 @@ def fetch_latest_nav(opener: urllib.request.OpenerDirector, ticker: str, cfg: di
         raise ValueError(f"{ticker}: no valid data rows in CSV (encoding={enc})")
 
     return {
+        "code": ticker,
         "nav_value": round(best_nav, 4),
         "as_of": best_date.isoformat(),
         "source_type": "toushin_csv",
         "unit_basis": "per_1_unit",
-        "max_age_days": int(cfg.get("max_age_days", 3)),
+        "per_1_unit": True,
+        "max_age_days": max_age_days,
         "updated_at": dt.datetime.now(JST).isoformat(timespec="seconds"),
         "notes": f"toushin-lib CSV ({enc}, session+referer), divided by unit={unit:g}",
     }
@@ -178,22 +239,22 @@ def fetch_latest_nav(opener: urllib.request.OpenerDirector, ticker: str, cfg: di
 
 def main() -> int:
     doc = _load_existing_snapshots(OUT_PATH)
-    entries = doc.setdefault("entries", {})
+    entries: dict[str, dict[str, Any]] = doc["entries"]
     opener = _build_opener()
     updated_count = 0
 
-    for ticker, cfg in ETF_MASTER.items():
-        isin = str(cfg.get("isin") or "").strip()
-        assoc = str(cfg.get("assoc") or "").strip()
-        if not isin or not assoc:
-            print(f"[SKIP] {ticker}: isin or assoc fund code not configured")
+    for raw_ticker, cfg in ETF_MASTER.items():
+        ticker = str(raw_ticker).strip().upper()
+        validated = _validate_master_cfg(ticker, cfg)
+        if validated is None:
             continue
         try:
-            entry = fetch_latest_nav(opener, ticker, cfg)
-            if entry:
-                entries[ticker] = entry
-                updated_count += 1
-                print(f"[OK] {ticker}: nav={entry['nav_value']} as_of={entry['as_of']}")
+            entry = fetch_latest_nav(opener, ticker, validated)
+            prev = entries.get(ticker) if isinstance(entries.get(ticker), dict) else {}
+            merged = {**prev, **entry}
+            entries[ticker] = merged
+            updated_count += 1
+            print(f"[OK] {ticker}: nav={entry['nav_value']} as_of={entry['as_of']}")
         except Exception as exc:
             print(f"[WARN] {ticker}: {exc} (keep existing snapshot)")
 
@@ -201,6 +262,8 @@ def main() -> int:
         print("[INFO] no snapshots updated; keeping existing data/nav_snapshots.json untouched")
         return 0
 
+    doc["schema_version"] = "1.1.0"
+    doc["policy"] = {**DEFAULT_POLICY, **(doc.get("policy") or {})}
     doc["updated_at"] = dt.datetime.now(JST).isoformat(timespec="seconds")
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
