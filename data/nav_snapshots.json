@@ -1,6 +1,10 @@
 {
-  "schema_version": "1.0.0",
-  "updated_at": "2026-12-31T17:50:30.372960+09:00",
+  "schema_version": "1.1.0",
+  "policy": {
+    "default_max_age_days": 3,
+    "require_per_1_unit": true
+  },
+  "updated_at": "2026-12-31T18:19:25.108071+09:00",
   "entries": {
     "1489": {
       "nav_value": 3619.05,
@@ -45,7 +49,50 @@
       "market_price": 17340.0,
       "nav_gap_pct": -0.37,
       "source": "mufg_gold",
-      "name": "純金上場信託（現物国内保管型）"
+      "name": "純金上場信託（現物国内保管型）",
+      "nav_value": 17404.36,
+      "per_1_unit": true,
+      "max_age_days": 3,
+      "updated_at": "2026-12-31T18:19:25.107953+09:00"
+    },
+    "1541": {
+      "code": "1541",
+      "as_of": "2026-12-28",
+      "nav": 6602.16,
+      "nav_value": 6602.16,
+      "market_price": 6581.0,
+      "nav_gap_pct": -0.32,
+      "source": "mufg_gold",
+      "per_1_unit": true,
+      "name": "純プラチナ上場信託（現物国内保管型）",
+      "max_age_days": 3,
+      "updated_at": "2026-12-31T18:19:25.107997+09:00"
+    },
+    "1542": {
+      "code": "1542",
+      "as_of": "2026-12-28",
+      "nav": 19561.56,
+      "nav_value": 19561.56,
+      "market_price": 19410.0,
+      "nav_gap_pct": -0.77,
+      "source": "mufg_gold",
+      "per_1_unit": true,
+      "name": "純銀上場信託（現物国内保管型）",
+      "max_age_days": 3,
+      "updated_at": "2026-12-31T18:19:25.108007+09:00"
+    },
+    "1543": {
+      "code": "1543",
+      "as_of": "2026-12-28",
+      "nav": 42868.46,
+      "nav_value": 42868.46,
+      "market_price": 42880.0,
+      "nav_gap_pct": 0.03,
+      "source": "mufg_gold",
+      "per_1_unit": true,
+      "name": "純パラジウム上場信託（現物国内保管型）",
+      "max_age_days": 3,
+      "updated_at": "2026-12-31T18:19:25.108015+09:00"
     }
   }
 }
