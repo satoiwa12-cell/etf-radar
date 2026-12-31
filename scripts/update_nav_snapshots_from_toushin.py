@@ -41,7 +41,7 @@ ETF_MASTER: dict[str, dict[str, Any]] = {
 }
 
 _ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{10}$")
-_ASSOC_RE = re.compile(r"^\d{8}$")
+_ASSOC_RE = re.compile(r"^[A-Z0-9]{8}$")
 
 
 def _decode_bytes(raw: bytes) -> tuple[str, str]:
@@ -78,7 +78,7 @@ def _parse_float(raw_val: str | None) -> float | None:
 
 def _validate_master_cfg(ticker: str, cfg: dict[str, Any]) -> tuple[str, str, float, int] | None:
     isin = str(cfg.get("isin") or "").strip().upper()
-    assoc = str(cfg.get("assoc") or "").strip()
+    assoc = str(cfg.get("assoc") or "").strip().upper()
     try:
         unit = float(cfg.get("unit"))
     except (TypeError, ValueError):
