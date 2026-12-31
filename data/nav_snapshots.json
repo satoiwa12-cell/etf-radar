@@ -6,41 +6,41 @@
   },
   "entries": {
     "1489": {
-      "nav_value": 3577.36,
-      "as_of": "2026-12-29",
+      "nav_value": 3619.05,
+      "as_of": "2026-12-30",
       "source_type": "toushin_csv",
       "unit_basis": "per_1_unit",
       "max_age_days": 3,
-      "updated_at": "2026-12-30T20:30:54+09:00",
+      "updated_at": "2026-12-31T14:11:30+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
     },
     "1615": {
-      "nav_value": 661.55,
-      "as_of": "2026-12-29",
+      "nav_value": 660.26,
+      "as_of": "2026-12-30",
       "source_type": "toushin_csv",
       "unit_basis": "per_1_unit",
       "max_age_days": 3,
-      "updated_at": "2026-12-30T20:30:55+09:00",
+      "updated_at": "2026-12-31T14:11:31+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
     },
     "1306": {
-      "nav_value": 416.68,
-      "as_of": "2026-12-29",
+      "nav_value": 419.29,
+      "as_of": "2026-12-30",
       "source_type": "toushin_csv",
       "unit_basis": "per_1_unit",
       "max_age_days": 3,
-      "updated_at": "2026-12-30T20:30:53+09:00",
+      "updated_at": "2026-12-31T14:11:28+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
     },
     "200A": {
-      "nav_value": 3111.51,
-      "as_of": "2026-12-29",
+      "nav_value": 3114.16,
+      "as_of": "2026-12-30",
       "source_type": "toushin_csv",
       "unit_basis": "per_1_unit",
       "max_age_days": 3,
-      "updated_at": "2026-12-30T20:30:56+09:00",
+      "updated_at": "2026-12-31T14:11:32+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
     }
   },
-  "updated_at": "2026-12-30T20:30:56+09:00"
+  "updated_at": "2026-12-31T14:11:32+09:00"
 }
