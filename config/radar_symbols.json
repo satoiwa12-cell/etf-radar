@@ -118,6 +118,17 @@
       "nav_gap_threshold_pct": 0.8,
       "priority": 100,
       "enabled": true
+    },
+    {
+      "ticker": "7203",
+      "yf": "7203.T",
+      "name": "7203",
+      "role": "sector_cycle",
+      "leverage_type": "spot_1x",
+      "group": "sector_watch",
+      "nav_gap_threshold_pct": 1,
+      "priority": 110,
+      "enabled": true
     }
   ]
 }
