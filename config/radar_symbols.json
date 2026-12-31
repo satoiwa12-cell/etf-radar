@@ -6,7 +6,7 @@
     "role": "sector_cycle",
     "leverage_type": "spot_1x",
     "group": "core_etf",
-    "nav_gap_threshold_pct": 1.0
+    "nav_gap_threshold_pct": 1
   },
   "symbols": [
     {
@@ -16,7 +16,7 @@
       "role": "defensive",
       "leverage_type": "spot_1x",
       "group": "core_etf",
-      "nav_gap_threshold_pct": 1.0,
+      "nav_gap_threshold_pct": 1,
       "priority": 10,
       "enabled": true
     },
@@ -27,7 +27,7 @@
       "role": "defensive",
       "leverage_type": "spot_1x",
       "group": "core_etf",
-      "nav_gap_threshold_pct": 1.0,
+      "nav_gap_threshold_pct": 1,
       "priority": 20,
       "enabled": true
     },
@@ -60,7 +60,7 @@
       "role": "sector_cycle",
       "leverage_type": "spot_1x",
       "group": "sector_watch",
-      "nav_gap_threshold_pct": 1.0,
+      "nav_gap_threshold_pct": 1,
       "priority": 50,
       "enabled": true
     },
@@ -71,7 +71,7 @@
       "role": "defensive",
       "leverage_type": "spot_1x",
       "group": "core_etf",
-      "nav_gap_threshold_pct": 1.0,
+      "nav_gap_threshold_pct": 1,
       "priority": 60,
       "enabled": true
     },
@@ -93,7 +93,7 @@
       "role": "defensive",
       "leverage_type": "spot_1x",
       "group": "core_etf",
-      "nav_gap_threshold_pct": 1.0,
+      "nav_gap_threshold_pct": 1,
       "priority": 80,
       "enabled": true
     },
@@ -104,7 +104,7 @@
       "role": "real_estate",
       "leverage_type": "spot_1x",
       "group": "real_estate",
-      "nav_gap_threshold_pct": 1.0,
+      "nav_gap_threshold_pct": 1,
       "priority": 90,
       "enabled": true
     },
