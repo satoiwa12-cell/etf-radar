@@ -22,13 +22,13 @@
     "disabled_count": 0,
     "nav_counts": {
       "ok": 0,
-      "stale_nav": 4,
+      "stale_nav": 5,
       "fallback_prev": 0,
       "error": 0,
-      "missing": 7,
+      "missing": 6,
       "nav_only_no_close": 0
     },
-    "updated_at": "2026-12-31T17:17:45.727677+09:00"
+    "updated_at": "2026-12-31T18:24:55.236080+09:00"
   },
   "thresholds": {
     "atr_high_ratio": 1.5,
@@ -93,11 +93,11 @@
       "last_close": 17340.0,
       "atr_recent": 280.3571,
       "atr_20d": 280.3571,
-      "nav_value": null,
-      "nav_as_of": null,
-      "nav_gap_pct": null,
-      "nav_source_status": "missing",
-      "nav_stale_days": null,
+      "nav_value": 17404.36,
+      "nav_as_of": "2026-12-28",
+      "nav_gap_pct": -0.37,
+      "nav_source_status": "stale_nav",
+      "nav_stale_days": 3,
       "nav_gap_threshold_pct": 1.2,
       "flow_flags": [],
       "source_status": "gh_actions_yahoo_chart"
