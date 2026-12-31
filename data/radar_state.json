@@ -22,13 +22,13 @@
     "disabled_count": 0,
     "nav_counts": {
       "ok": 0,
-      "stale_nav": 8,
+      "stale_nav": 10,
       "fallback_prev": 0,
       "error": 0,
-      "missing": 3,
+      "missing": 1,
       "nav_only_no_close": 0
     },
-    "updated_at": "2026-12-31T19:32:19.102827+09:00"
+    "updated_at": "2026-12-31T19:43:22.705543+09:00"
   },
   "thresholds": {
     "atr_high_ratio": 1.5,
@@ -71,11 +71,11 @@
       "last_close": 3005.0,
       "atr_recent": 112.2143,
       "atr_20d": 112.2143,
-      "nav_value": null,
-      "nav_as_of": null,
-      "nav_gap_pct": null,
-      "nav_source_status": "missing",
-      "nav_stale_days": null,
+      "nav_value": 3001.51,
+      "nav_as_of": "2026-12-30",
+      "nav_gap_pct": 0.12,
+      "nav_source_status": "stale_nav",
+      "nav_stale_days": 1,
       "nav_gap_threshold_pct": 1,
       "flow_flags": [],
       "source_status": "gh_actions_yahoo_chart"
@@ -159,11 +159,11 @@
       "last_close": 3748.0,
       "atr_recent": 140.2857,
       "atr_20d": 140.2857,
-      "nav_value": null,
-      "nav_as_of": null,
-      "nav_gap_pct": null,
-      "nav_source_status": "missing",
-      "nav_stale_days": null,
+      "nav_value": 3715.67,
+      "nav_as_of": "2026-12-30",
+      "nav_gap_pct": 0.87,
+      "nav_source_status": "stale_nav",
+      "nav_stale_days": 1,
       "nav_gap_threshold_pct": 1,
       "flow_flags": [],
       "source_status": "gh_actions_yahoo_chart"
