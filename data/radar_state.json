@@ -16,7 +16,8 @@
       "1570",
       "1489",
       "1343",
-      "1306"
+      "1306",
+      "7203"
     ],
     "disabled_count": 0,
     "nav_counts": {
@@ -24,10 +25,10 @@
       "stale_nav": 4,
       "fallback_prev": 0,
       "error": 0,
-      "missing": 6,
+      "missing": 7,
       "nav_only_no_close": 0
     },
-    "updated_at": "2026-12-31T14:18:16.824407+09:00"
+    "updated_at": "2026-12-31T14:34:07.234559+09:00"
   },
   "thresholds": {
     "atr_high_ratio": 1.5,
@@ -53,7 +54,7 @@
       "nav_gap_pct": 0.25,
       "nav_source_status": "stale_nav",
       "nav_stale_days": 1,
-      "nav_gap_threshold_pct": 1.0,
+      "nav_gap_threshold_pct": 1,
       "flow_flags": [],
       "source_status": "gh_actions_yahoo_chart"
     },
@@ -75,7 +76,7 @@
       "nav_gap_pct": null,
       "nav_source_status": "missing",
       "nav_stale_days": null,
-      "nav_gap_threshold_pct": 1.0,
+      "nav_gap_threshold_pct": 1,
       "flow_flags": [],
       "source_status": "gh_actions_yahoo_chart"
     },
@@ -141,7 +142,7 @@
       "nav_gap_pct": 0.23,
       "nav_source_status": "stale_nav",
       "nav_stale_days": 1,
-      "nav_gap_threshold_pct": 1.0,
+      "nav_gap_threshold_pct": 1,
       "flow_flags": [],
       "source_status": "gh_actions_yahoo_chart"
     },
@@ -163,7 +164,7 @@
       "nav_gap_pct": null,
       "nav_source_status": "missing",
       "nav_stale_days": null,
-      "nav_gap_threshold_pct": 1.0,
+      "nav_gap_threshold_pct": 1,
       "flow_flags": [],
       "source_status": "gh_actions_yahoo_chart"
     },
@@ -207,7 +208,7 @@
       "nav_gap_pct": 0.08,
       "nav_source_status": "stale_nav",
       "nav_stale_days": 1,
-      "nav_gap_threshold_pct": 1.0,
+      "nav_gap_threshold_pct": 1,
       "flow_flags": [],
       "source_status": "gh_actions_yahoo_chart"
     },
@@ -229,7 +230,7 @@
       "nav_gap_pct": null,
       "nav_source_status": "missing",
       "nav_stale_days": null,
-      "nav_gap_threshold_pct": 1.0,
+      "nav_gap_threshold_pct": 1,
       "flow_flags": [],
       "source_status": "gh_actions_yahoo_chart"
     },
@@ -252,6 +253,28 @@
       "nav_source_status": "stale_nav",
       "nav_stale_days": 1,
       "nav_gap_threshold_pct": 0.8,
+      "flow_flags": [],
+      "source_status": "gh_actions_yahoo_chart"
+    },
+    {
+      "ticker": "7203",
+      "yf": "7203.T",
+      "name": "トヨタ自動車",
+      "role": "sector_cycle",
+      "leverage_type": "spot_1x",
+      "group": "sector_watch",
+      "priority": 110,
+      "disabled": false,
+      "observed_at": "2026-12-30",
+      "last_close": 3627.0,
+      "atr_recent": 80.7143,
+      "atr_20d": 80.7143,
+      "nav_value": null,
+      "nav_as_of": null,
+      "nav_gap_pct": null,
+      "nav_source_status": "missing",
+      "nav_stale_days": null,
+      "nav_gap_threshold_pct": 1,
       "flow_flags": [],
       "source_status": "gh_actions_yahoo_chart"
     }
