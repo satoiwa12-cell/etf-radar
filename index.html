@@ -818,19 +818,16 @@
         },
       ]);
 
-      const FALLBACK_CATALOG_SYMBOLS = Object.freeze([
-        { ticker: "1306", yf: "1306.T", name: "NEXT FUNDS TOPIX連動型上場投信", role: "index_bull", leverage_type: "spot_1x", group: "core_etf", nav_gap_threshold_pct: 0.8, heatmap_tags: ["TOPIX"], priority: 100 },
-        { ticker: "1489", yf: "1489.T", name: "NEXT FUNDS 日経平均高配当株50", role: "defensive", leverage_type: "spot_1x", group: "core_etf", nav_gap_threshold_pct: 1.0, heatmap_tags: ["JP_HIGH_DIV"], priority: 80 },
-        { ticker: "1540", yf: "1540.T", name: "純金上場信託", role: "hedge_commodity", leverage_type: "spot_1x", group: "hedge_macro", nav_gap_threshold_pct: 1.2, heatmap_tags: ["GOLD"], priority: 30 },
-        { ticker: "1615", yf: "1615.T", name: "NEXT FUNDS東証銀行業株価指数連動型上場投信", role: "sector_cycle", leverage_type: "spot_1x", group: "sector_watch", nav_gap_threshold_pct: 1.0, heatmap_tags: ["TOPIX17"], priority: 50 },
-      ]);
-
       function esc(v) {
         return String(v ?? "")
           .replaceAll("&", "&amp;")
           .replaceAll("<", "&lt;")
           .replaceAll(">", "&gt;")
           .replaceAll('"', "&quot;");
+      }
+
+      function normalizeTicker(t) {
+        return String(t || "").trim().toUpperCase();
       }
 
       function encodeUtf8Base64(text) {
@@ -861,13 +858,14 @@
         return "spot_1x";
       }
 
-      function mergeImportedWatchlist(prevWatchlist, incomingWatchlist) {
-        const prevByTicker = new Map((prevWatchlist || []).map((w) => [String(w.ticker || "").trim().toUpperCase(), w]));
+      function mergeImportedWatchlist(prevWatchlist, incomingWatchlist, removedSet = null) {
+        const removed = removedSet || new Set();
+        const prevByTicker = new Map((prevWatchlist || []).map((w) => [normalizeTicker(w.ticker), w]));
         const incomingByTicker = new Map();
 
         for (const inc of incomingWatchlist || []) {
-          const ticker = String(inc.ticker || inc.code || "").trim().toUpperCase();
-          if (!ticker) continue;
+          const ticker = normalizeTicker(inc.ticker || inc.code);
+          if (!ticker || removed.has(ticker)) continue;
           const prev = prevByTicker.get(ticker) || {};
           const incomingNav = inc.nav_gap_pct;
           const hasIncomingNav = incomingNav !== null && incomingNav !== undefined && incomingNav !== "";
@@ -902,8 +900,8 @@
         }
 
         for (const prev of prevWatchlist || []) {
-          const ticker = String(prev.ticker || "").trim().toUpperCase();
-          if (ticker && !incomingByTicker.has(ticker)) {
+          const ticker = normalizeTicker(prev.ticker);
+          if (ticker && !removed.has(ticker) && !incomingByTicker.has(ticker)) {
             incomingByTicker.set(ticker, { ...prev, source_status: prev.source_status || "pending_sync" });
           }
         }
@@ -926,15 +924,12 @@
       }
 
       function createRadarUI(container, deps) {
-        const { storage, initialRadarState, initialCalendarState, initialGlossarySections, initialCatalogSymbols, bootSourceInfo } = deps;
+        const { storage, initialRadarState, initialCalendarState, initialGlossarySections, bootSourceInfo } = deps;
         let radarState = RadarCoreMod.deepClone(initialRadarState);
         let calendarState = RadarCoreMod.deepClone(initialCalendarState);
         let glossarySections = Array.isArray(initialGlossarySections) && initialGlossarySections.length
           ? RadarCoreMod.deepClone(initialGlossarySections)
           : RadarCoreMod.deepClone(FALLBACK_GLOSSARY_SECTIONS);
-        const catalogSymbols = Array.isArray(initialCatalogSymbols) && initialCatalogSymbols.length
-          ? RadarCoreMod.deepClone(initialCatalogSymbols)
-          : RadarCoreMod.deepClone(FALLBACK_CATALOG_SYMBOLS);
 
         let gasUrl = typeof storage.loadGasUrl === "function" ? storage.loadGasUrl() : "";
         let sessionPat = typeof storage.loadSessionPat === "function" ? storage.loadSessionPat() : "";
@@ -943,18 +938,22 @@
         let ghBranch = "main";
         let activeTab = "radar";
         let glossaryQuery = "";
-        let catalogQuery = "";
+        let isDraftPanelOpen = false;
         let showDisabledRows = false;
         let customTicker = "";
         let customName = "";
         let customRole = "sector_cycle";
         let customLev = "spot_1x";
         let customGroup = "sector_watch";
+        const pendingDraft = {
+          adds: new Map(),
+          removes: new Set(),
+        };
         let isFetchingGas = false;
         let isCommittingGh = false;
         let regimeCapEnabled = typeof storage.loadRegimeCap === "function" ? storage.loadRegimeCap(true) : true;
         let filterStance = "ALL";
-        let asOfDate = radarState.meta?.as_of_date || "2026-12-29";
+        let asOfDate = radarState.meta?.as_of_date || "2026-12-30";
         let includeExpired = false;
         let banner = bootSourceInfo ? { type: bootSourceInfo.type, msg: bootSourceInfo.msg } : null;
         let transferJson = "";
@@ -976,60 +975,142 @@
           if (res.warnings.length && !banner) setBanner("warn", res.warnings.join(" / "));
         }
 
-        function addOrEnableTicker(spec) {
-          const ticker = String(spec.ticker || "").trim().toUpperCase();
+        function computeSymbolsDiff(currentWatchlist, existingSymbolsMap = null) {
+          const baseRows = (currentWatchlist || []).filter(
+            (w) => !pendingDraft.removes.has(normalizeTicker(w.ticker))
+          );
+          const existingTickers = new Set(baseRows.map((w) => normalizeTicker(w.ticker)));
+
+          const addedRows = [];
+          for (const [ticker, spec] of pendingDraft.adds.entries()) {
+            if (existingTickers.has(ticker)) continue;
+            addedRows.push({
+              ticker,
+              yf: spec.yf || `${ticker}.T`,
+              name: spec.name || ticker,
+              role: RadarCoreMod.ROLES.includes(spec.role) ? spec.role : "sector_cycle",
+              leverage_type: RadarCoreMod.LEVERAGE_TYPES.includes(spec.leverage_type)
+                ? spec.leverage_type
+                : "spot_1x",
+              group: spec.group || "sector_watch",
+              priority: (baseRows.length + addedRows.length + 1) * 10,
+              nav_gap_threshold_pct: Number.isFinite(Number(spec.nav_gap_threshold_pct))
+                ? Number(spec.nav_gap_threshold_pct)
+                : 1.0,
+              disabled: false,
+              nav_source: spec.nav_source ?? null,
+            });
+          }
+
+          const nextConfig = RadarIOMod.buildRadarSymbolsConfig(
+            [...baseRows, ...addedRows],
+            existingSymbolsMap
+          );
+          return {
+            added: addedRows.map((r) => r.ticker),
+            removed: Array.from(pendingDraft.removes),
+            nextConfig,
+          };
+        }
+
+        function queueAddTicker(spec) {
+          const ticker = normalizeTicker(spec.ticker);
           if (!ticker) {
             setBanner("err", "銘柄コードを入力してください");
             return;
           }
-          storage.saveSnapshot(radarState, "pre_add", `add ${ticker}`);
-          const existing = radarState.watchlist.find((w) => String(w.ticker).toUpperCase() === ticker);
+          pendingDraft.removes.delete(ticker);
+          const existing = radarState.watchlist.find((w) => normalizeTicker(w.ticker) === ticker);
           if (existing) {
             existing.disabled = false;
-            existing.name = spec.name || existing.name || ticker;
-            existing.yf = spec.yf || existing.yf || `${ticker}.T`;
-            existing.role = spec.role || existing.role || "sector_cycle";
-            existing.leverage_type = spec.leverage_type || existing.leverage_type || "spot_1x";
-            existing.group = spec.group || existing.group || "sector_watch";
             storage.saveState(radarState);
-            setBanner("ok", `${ticker} を有効化しました（正本反映はパッチ出力またはPATコミットで実行）`);
+            setBanner("ok", `${ticker} を再有効化しました（正本削除予定からは解除）`);
             return;
           }
-          radarState.watchlist.push({
+          pendingDraft.adds.set(ticker, {
             ticker,
-            yf: spec.yf || `${ticker}.T`,
-            name: spec.name || ticker,
+            yf: `${ticker}.T`,
+            name: String(spec.name || ticker).trim() || ticker,
             role: RadarCoreMod.ROLES.includes(spec.role) ? spec.role : "sector_cycle",
             leverage_type: RadarCoreMod.LEVERAGE_TYPES.includes(spec.leverage_type) ? spec.leverage_type : "spot_1x",
-            group: spec.group || "sector_watch",
-            priority: Number(spec.priority || (radarState.watchlist.length + 1) * 10),
-            observed_at: asOfDate,
-            atr_recent: null,
-            atr_20d: null,
-            atr_ratio: null,
-            nav_value: null,
-            nav_as_of: "",
-            nav_gap_pct: null,
-            nav_source_status: "missing",
-            nav_stale_days: null,
-            nav_error: "",
-            nav_manual_override: false,
-            nav_gap_threshold_pct: Number(spec.nav_gap_threshold_pct ?? 1.0),
-            flow_flags: [],
-            source_status: "pending_sync",
-            disabled: false,
+            group: String(spec.group || "sector_watch").trim() || "sector_watch",
+            nav_gap_threshold_pct: 1.0,
           });
+          setBanner("ok", `${ticker} を追加ドラフトに積みました（未反映: +${pendingDraft.adds.size} / -${pendingDraft.removes.size}）`);
+        }
+
+        function queueRemoveFromMaster(ticker) {
+          const t = normalizeTicker(ticker);
+          if (!t) return;
+          if (pendingDraft.adds.has(t)) {
+            pendingDraft.adds.delete(t);
+            setBanner("ok", `${t} を追加ドラフトから取り消しました`);
+            return;
+          }
+          if (pendingDraft.removes.has(t)) {
+            pendingDraft.removes.delete(t);
+            setBanner("ok", `${t} の正本削除予定を解除しました`);
+            return;
+          }
+          pendingDraft.removes.add(t);
+          setBanner("warn", `${t} を正本削除ドラフトに積みました（PATコミットで config/radar_symbols.json から除外）`);
+        }
+
+        function applyDraftToLocalState() {
+          const diff = computeSymbolsDiff(radarState.watchlist);
+          if (diff.added.length === 0 && diff.removed.length === 0) {
+            setBanner("info", "反映待ちのドラフト変更はありません");
+            return;
+          }
+          storage.saveSnapshot(radarState, "pre_draft_apply", `+${diff.added.length}/-${diff.removed.length}`);
+
+          const removedSet = new Set(diff.removed);
+          const nextWatchlist = radarState.watchlist.filter(
+            (w) => !removedSet.has(normalizeTicker(w.ticker))
+          );
+
+          for (const ticker of diff.added) {
+            const spec = pendingDraft.adds.get(ticker);
+            nextWatchlist.push({
+              ticker,
+              yf: spec?.yf || `${ticker}.T`,
+              name: spec?.name || ticker,
+              role: spec?.role || "sector_cycle",
+              leverage_type: spec?.leverage_type || "spot_1x",
+              group: spec?.group || "sector_watch",
+              priority: (nextWatchlist.length + 1) * 10,
+              observed_at: asOfDate,
+              atr_recent: null,
+              atr_20d: null,
+              atr_ratio: null,
+              nav_value: null,
+              nav_as_of: "",
+              nav_gap_pct: null,
+              nav_source_status: "missing",
+              nav_stale_days: null,
+              nav_error: "",
+              nav_manual_override: false,
+              nav_gap_threshold_pct: 1.0,
+              flow_flags: [],
+              source_status: "pending_sync",
+              disabled: false,
+            });
+          }
+
+          radarState.watchlist = nextWatchlist;
+          pendingDraft.adds.clear();
+          pendingDraft.removes.clear();
           storage.saveState(radarState);
-          setBanner("ok", `${ticker} を追加しました（次回ActionsでATR自動取得。正本反映はPATコミット推奨）`);
+          setBanner("ok", `ローカル反映完了（+${diff.added.length} / -${diff.removed.length}）。正本更新はPATコミットで実行してください。`);
         }
 
         function setTickerDisabled(ticker, disabled) {
           storage.saveSnapshot(radarState, disabled ? "pre_disable" : "pre_enable", ticker);
-          const w = radarState.watchlist.find((x) => x.ticker === ticker);
+          const w = radarState.watchlist.find((x) => normalizeTicker(x.ticker) === normalizeTicker(ticker));
           if (!w) return;
           w.disabled = Boolean(disabled);
           storage.saveState(radarState);
-          setBanner("ok", `${ticker} を${disabled ? "無効化（論理削除）" : "再有効化"}しました`);
+          setBanner("ok", `${ticker} を${disabled ? "除外（非表示）" : "再有効化"}しました`);
         }
 
         function syncPatFromDom() {
@@ -1074,7 +1155,7 @@
                   existingMap = new Map(
                     parsedCfg.symbols
                       .filter((s) => s?.ticker)
-                      .map((s) => [String(s.ticker).trim().toUpperCase(), s])
+                      .map((s) => [normalizeTicker(s.ticker), s])
                   );
                 }
               } catch {
@@ -1082,21 +1163,25 @@
               }
             }
 
-            const configObj = RadarIOMod.buildRadarSymbolsConfig(radarState.watchlist, existingMap);
-            const contentText = JSON.stringify(configObj, null, 2) + "\n";
+            const diff = computeSymbolsDiff(radarState.watchlist, existingMap);
+            const contentText = JSON.stringify(diff.nextConfig, null, 2) + "\n";
 
             const putResp = await fetch(apiBase, {
               method: "PUT",
               headers: { ...headers, "Content-Type": "application/json" },
               body: JSON.stringify({
-                message: "chore(radar): update config/radar_symbols.json from UI",
+                message: `chore(radar): update config/radar_symbols.json (+${diff.added.length}/-${diff.removed.length})`,
                 content: encodeUtf8Base64(contentText),
                 sha: getJson.sha,
                 branch,
               }),
             });
             if (!putResp.ok) throw new Error(`PUT commit failed: HTTP ${putResp.status}`);
-            setBanner("ok", `config/radar_symbols.json を ${branch} へコミットしました（${configObj.symbols.length}件）`);
+
+            if (diff.added.length > 0 || diff.removed.length > 0) {
+              applyDraftToLocalState();
+            }
+            setBanner("ok", `config/radar_symbols.json を ${branch} へコミットしました（${diff.nextConfig.symbols.length}件 / +${diff.added.length} -${diff.removed.length}）`);
           } catch (err) {
             setBanner("err", `GitHubコミット失敗: ${err?.message || String(err)}`);
           } finally {
@@ -1135,7 +1220,7 @@
             if (!imp.ok) throw new Error(imp.error);
             storage.saveSnapshot(radarState, "pre_import", forceRefresh ? "GAS fetch (refresh=1)" : "GAS fetch");
             const mergedState = RadarCoreMod.deepClone(imp.state);
-            mergedState.watchlist = mergeImportedWatchlist(radarState.watchlist, mergedState.watchlist);
+            mergedState.watchlist = mergeImportedWatchlist(radarState.watchlist, mergedState.watchlist, pendingDraft.removes);
             radarState = mergedState;
             if (imp.snapshots) storage.restoreSnapshots(imp.snapshots);
             asOfDate = radarState.meta?.as_of_date || asOfDate;
@@ -1152,59 +1237,62 @@
           }
         }
 
-        function renderCatalogPanel() {
-          const activeTickers = new Set(radarState.watchlist.filter((w) => !w.disabled).map((w) => w.ticker));
-          const q = catalogQuery.trim().toLowerCase();
-          const hits = catalogSymbols.filter((s) => {
-            if (!q) return true;
-            return [s.ticker, s.name, s.role, s.group, ...(s.heatmap_tags || [])]
-              .join(" ")
-              .toLowerCase()
-              .includes(q);
-          }).slice(0, 12);
-
+        function renderDraftAndSyncPanel() {
+          const activeCount = radarState.watchlist.filter((w) => !w.disabled).length;
           const disabledList = radarState.watchlist.filter((w) => w.disabled);
-          const patStatus = sessionPat ? "sessionStorage保持中" : "未入力（パスワードマネージャーから呼び出し可）";
+          const addsCount = pendingDraft.adds.size;
+          const removesCount = pendingDraft.removes.size;
+          const patStatus = sessionPat ? "sessionStorage保持中" : "未入力";
+          const addsPreview = Array.from(pendingDraft.adds.keys());
+          const removesPreview = Array.from(pendingDraft.removes);
 
           return `
             <div class="rd-card">
-              <div class="rd-title">銘柄検索・追加・正本反映（カタログ連携）</div>
-              <div class="rd-row">
-                <input type="search" id="rd-cat-q" value="${esc(catalogQuery)}" placeholder="コード・名称・ヒートマップタグで検索（例: 1306, TOPIX17, GOLD）" style="flex:1 1 280px;" />
-                ${catalogQuery ? `<button type="button" class="rd-btn" id="rd-cat-clear">クリア</button>` : ""}
-                <label class="rd-sub"><input type="checkbox" id="rd-show-disabled" ${showDisabledRows ? "checked" : ""} /> 無効化済み表示 (${disabledList.length})</label>
-              </div>
-              <div class="rd-row" style="margin-top:8px;">
-                ${hits.map((s) => {
-                  const added = activeTickers.has(s.ticker);
-                  return `<button type="button" class="rd-btn ${added ? "" : "rd-btn-pri"}" data-cat-add="${esc(s.ticker)}">${added ? "登録済" : "+ 追加"} ${esc(s.ticker)} ${esc(s.name.slice(0, 16))}</button>`;
-                }).join("")}
-              </div>
-              <div class="rd-row" style="margin-top:10px;">
-                <input type="text" id="rd-add-ticker" value="${esc(customTicker)}" placeholder="コード (例: 1618)" style="width:110px;" />
-                <input type="text" id="rd-add-name" value="${esc(customName)}" placeholder="銘柄名（任意）" style="flex:1 1 180px;" />
-                <select id="rd-add-role">
-                  ${RadarCoreMod.ROLES.map((r) => `<option value="${r}" ${customRole === r ? "selected" : ""}>${r}</option>`).join("")}
-                </select>
-                <select id="rd-add-lev">
-                  ${RadarCoreMod.LEVERAGE_TYPES.map((l) => `<option value="${l}" ${customLev === l ? "selected" : ""}>${l}</option>`).join("")}
-                </select>
-                <input type="text" id="rd-add-group" value="${esc(customGroup)}" placeholder="group" style="width:120px;" />
-                <button type="button" class="rd-btn rd-btn-pri" id="rd-add-custom">手入力追加</button>
-              </div>
-              <details class="rd-details" open>
-                <summary>config/radar_symbols.json パッチ出力・PATコミット（${esc(patStatus)}）</summary>
-                <form id="rd-pat-form" autocomplete="on" onsubmit="return false;">
-                  <div class="rd-row" style="margin-top:10px;">
-                    <input type="text" id="rd-gh-repo" value="${esc(ghRepo)}" placeholder="owner/repo" style="width:210px;" />
-                    <input type="text" id="rd-gh-branch" value="${esc(ghBranch)}" placeholder="main" style="width:90px;" />
-                    <input type="text" id="rd-gh-user" name="username" value="${esc(ghUsername)}" autocomplete="username" placeholder="識別名" style="width:140px;" />
-                    <input type="password" id="rd-gh-pat" name="password" value="${esc(sessionPat)}" autocomplete="current-password" spellcheck="false" autocapitalize="off" placeholder="Fine-grained PAT（sessionStorage限定）" style="flex:1 1 220px;" />
-                    <button type="button" class="rd-btn" id="rd-gen-symbols-patch">パッチJSON生成</button>
-                    <button type="submit" class="rd-btn rd-btn-pri" id="rd-commit-symbols" ${isCommittingGh ? "disabled" : ""}>${isCommittingGh ? "コミット中..." : "PATでコミット"}</button>
-                    <button type="button" class="rd-btn" id="rd-clear-pat">PAT破棄</button>
+              <details class="rd-details" id="rd-draft-details" ${isDraftPanelOpen ? "open" : ""}>
+                <summary style="cursor:pointer;font-weight:600;">
+                  銘柄追加・削除ドラフト・正本反映
+                  <span class="rd-sub">／ 登録 ${activeCount}件・除外 ${disabledList.length}件・未反映 +${addsCount}/-${removesCount}・PAT ${esc(patStatus)}</span>
+                </summary>
+                <div style="margin-top:10px;">
+                  <div class="rd-row">
+                    <input type="text" id="rd-add-ticker" value="${esc(customTicker)}" placeholder="コード (例: 1618)" style="width:110px;" />
+                    <input type="text" id="rd-add-name" value="${esc(customName)}" placeholder="銘柄名（任意）" style="flex:1 1 180px;" />
+                    <select id="rd-add-role">
+                      ${RadarCoreMod.ROLES.map((r) => `<option value="${r}" ${customRole === r ? "selected" : ""}>${r}</option>`).join("")}
+                    </select>
+                    <select id="rd-add-lev">
+                      ${RadarCoreMod.LEVERAGE_TYPES.map((l) => `<option value="${l}" ${customLev === l ? "selected" : ""}>${l}</option>`).join("")}
+                    </select>
+                    <input type="text" id="rd-add-group" value="${esc(customGroup)}" placeholder="group" style="width:120px;" />
+                    <button type="button" class="rd-btn rd-btn-pri" id="rd-add-custom">ドラフト追加</button>
+                    <label class="rd-sub"><input type="checkbox" id="rd-show-disabled" ${showDisabledRows ? "checked" : ""} /> 除外済表示 (${disabledList.length})</label>
                   </div>
-                </form>
+
+                  ${(addsCount > 0 || removesCount > 0) ? `
+                    <div class="rd-sub" style="margin-top:8px;">
+                      ${addsCount > 0 ? `<span>追加予定: <strong>+${esc(addsPreview.join(", "))}</strong></span>` : ""}
+                      ${addsCount > 0 && removesCount > 0 ? " / " : ""}
+                      ${removesCount > 0 ? `<span style="color:#fda4af;">正本削除予定: <strong>-${esc(removesPreview.join(", "))}</strong></span>` : ""}
+                    </div>
+                  ` : ""}
+
+                  <div class="rd-row" style="margin-top:8px;">
+                    <button type="button" class="rd-btn" id="rd-apply-draft">ローカルへドラフト反映</button>
+                    <button type="button" class="rd-btn" id="rd-gen-symbols-patch">差分JSON生成</button>
+                    <button type="button" class="rd-btn" id="rd-clear-draft">ドラフト破棄</button>
+                  </div>
+
+                  <form id="rd-pat-form" autocomplete="on" onsubmit="return false;" style="margin-top:10px;">
+                    <div class="rd-row">
+                      <input type="text" id="rd-gh-repo" value="${esc(ghRepo)}" placeholder="owner/repo" style="width:210px;" />
+                      <input type="text" id="rd-gh-branch" value="${esc(ghBranch)}" placeholder="main" style="width:90px;" />
+                      <input type="text" id="rd-gh-user" name="username" value="${esc(ghUsername)}" autocomplete="username" placeholder="識別名" style="width:140px;" />
+                      <input type="password" id="rd-gh-pat" name="password" value="${esc(sessionPat)}" autocomplete="current-password" spellcheck="false" autocapitalize="off" placeholder="Fine-grained PAT（sessionStorage限定）" style="flex:1 1 220px;" />
+                      <button type="submit" class="rd-btn rd-btn-pri" id="rd-commit-symbols" ${isCommittingGh ? "disabled" : ""}>${isCommittingGh ? "コミット中..." : `PATでコミット (+${addsCount}/-${removesCount})`}</button>
+                      <button type="button" class="rd-btn" id="rd-clear-pat">PAT破棄</button>
+                    </div>
+                  </form>
+                </div>
               </details>
             </div>
           `;
@@ -1236,11 +1324,11 @@
               </div>
             </div>
 
-            ${renderCatalogPanel()}
+            ${renderDraftAndSyncPanel()}
 
             ${showDisabledRows && disabledRows.length ? `
               <div class="rd-card">
-                <div class="rd-title">無効化済み銘柄（論理削除）</div>
+                <div class="rd-title">除外済み銘柄（非表示）</div>
                 <div class="rd-row">
                   ${disabledRows.map((d) => `<button type="button" class="rd-btn" data-enable-ticker="${esc(d.ticker)}">復元: ${esc(d.ticker)} ${esc(d.name || "")}</button>`).join("")}
                 </div>
@@ -1250,8 +1338,9 @@
             <div class="rd-card">
               <div class="rd-title">レーダー評価・観測値入力</div>
               ${filtered.map((ev) => {
-                const raw = radarState.watchlist.find((w) => w.ticker === ev.ticker) || {};
+                const raw = radarState.watchlist.find((w) => normalizeTicker(w.ticker) === normalizeTicker(ev.ticker)) || {};
                 const flags = new Set(raw.flow_flags || []);
+                const isQueuedRemove = pendingDraft.removes.has(normalizeTicker(ev.ticker));
                 return `
                   <div class="rd-item" data-ticker="${esc(ev.ticker)}">
                     <div class="rd-row" style="justify-content:space-between;">
@@ -1260,12 +1349,14 @@
                         ${renderNavStatusBadge(ev)}
                         ${ev.nav_manual_override ? '<span class="rd-badge rd-B">手動</span>' : ""}
                         ${ev.low_confidence ? '<span class="rd-badge rd-C">LOW_CONF</span>' : ""}
+                        ${isQueuedRemove ? '<span class="rd-badge rd-C">削除予定</span>' : ""}
                         <strong>${esc(ev.ticker)} ${esc(ev.name)}</strong>
                         <span class="rd-sub">(${esc(ev.role)} / ${esc(ev.leverage_type)} / ${esc(ev.group || "core_etf")})</span>
                       </div>
                       <div class="rd-row">
                         <span class="rd-sub">歪み ${ev.flow_distortion_score}/3 | ATR比 ${ev.atr_ratio ?? "-"} | 乖離 ${ev.nav_gap_pct ?? "-"}%</span>
                         <button type="button" class="rd-btn" data-disable-ticker="${esc(ev.ticker)}">除外</button>
+                        <button type="button" class="rd-btn" data-remove-master="${esc(ev.ticker)}">${isQueuedRemove ? "削除取消" : "正本削除"}</button>
                       </div>
                     </div>
                     <div class="rd-sub" style="margin-top:4px;">
@@ -1451,24 +1542,19 @@
           });
           container.querySelectorAll("[data-filter]").forEach((btn) => btn.addEventListener("click", () => { filterStance = btn.dataset.filter; render(); }));
 
-          container.querySelector("#rd-cat-q")?.addEventListener("input", (e) => { catalogQuery = e.target.value; render(); });
-          container.querySelector("#rd-cat-clear")?.addEventListener("click", () => { catalogQuery = ""; render(); });
-          container.querySelector("#rd-show-disabled")?.addEventListener("change", (e) => { showDisabledRows = Boolean(e.target.checked); render(); });
-          container.querySelectorAll("[data-cat-add]").forEach((btn) => {
-            btn.addEventListener("click", () => {
-              const spec = catalogSymbols.find((s) => s.ticker === btn.dataset.catAdd);
-              if (spec) addOrEnableTicker(spec);
-              render();
-            });
+          const draftDetails = container.querySelector("#rd-draft-details");
+          draftDetails?.addEventListener("toggle", () => {
+            isDraftPanelOpen = Boolean(draftDetails.open);
           });
 
+          container.querySelector("#rd-show-disabled")?.addEventListener("change", (e) => { showDisabledRows = Boolean(e.target.checked); render(); });
           container.querySelector("#rd-add-ticker")?.addEventListener("input", (e) => { customTicker = e.target.value; });
           container.querySelector("#rd-add-name")?.addEventListener("input", (e) => { customName = e.target.value; });
           container.querySelector("#rd-add-role")?.addEventListener("change", (e) => { customRole = e.target.value; });
           container.querySelector("#rd-add-lev")?.addEventListener("change", (e) => { customLev = e.target.value; });
           container.querySelector("#rd-add-group")?.addEventListener("input", (e) => { customGroup = e.target.value; });
           container.querySelector("#rd-add-custom")?.addEventListener("click", () => {
-            addOrEnableTicker({
+            queueAddTicker({
               ticker: customTicker,
               name: customName || customTicker,
               role: customRole,
@@ -1477,6 +1563,17 @@
             });
             customTicker = "";
             customName = "";
+            render();
+          });
+
+          container.querySelector("#rd-apply-draft")?.addEventListener("click", () => {
+            applyDraftToLocalState();
+            render();
+          });
+          container.querySelector("#rd-clear-draft")?.addEventListener("click", () => {
+            pendingDraft.adds.clear();
+            pendingDraft.removes.clear();
+            setBanner("info", "ドラフト変更を破棄しました");
             render();
           });
 
@@ -1502,11 +1599,11 @@
             const existingMap = new Map(
               (radarState.watchlist || [])
                 .filter((w) => w?.ticker && w?.nav_source)
-                .map((w) => [String(w.ticker).trim().toUpperCase(), { nav_source: w.nav_source }])
+                .map((w) => [normalizeTicker(w.ticker), { nav_source: w.nav_source }])
             );
-            const cfg = RadarIOMod.buildRadarSymbolsConfig(radarState.watchlist, existingMap);
-            transferJson = JSON.stringify(cfg, null, 2);
-            setBanner("ok", "config/radar_symbols.json 用パッチJSONを生成しました");
+            const diff = computeSymbolsDiff(radarState.watchlist, existingMap);
+            transferJson = JSON.stringify(diff.nextConfig, null, 2);
+            setBanner("ok", `config/radar_symbols.json 差分JSONを生成しました（+${diff.added.length} / -${diff.removed.length}）`);
             render();
           });
           container.querySelector("#rd-pat-form")?.addEventListener("submit", (e) => {
@@ -1517,14 +1614,22 @@
           container.querySelectorAll("[data-disable-ticker]").forEach((btn) => {
             btn.addEventListener("click", () => { setTickerDisabled(btn.dataset.disableTicker, true); render(); });
           });
+          container.querySelectorAll("[data-remove-master]").forEach((btn) => {
+            btn.addEventListener("click", () => { queueRemoveFromMaster(btn.dataset.removeMaster); render(); });
+          });
           container.querySelectorAll("[data-enable-ticker]").forEach((btn) => {
-            btn.addEventListener("click", () => { setTickerDisabled(btn.dataset.enableTicker, false); render(); });
+            btn.addEventListener("click", () => {
+              const t = normalizeTicker(btn.dataset.enableTicker);
+              pendingDraft.removes.delete(t);
+              setTickerDisabled(t, false);
+              render();
+            });
           });
 
           container.querySelectorAll(".rd-item").forEach((card) => {
             const ticker = card.dataset.ticker;
             const syncRow = () => {
-              const w = radarState.watchlist.find((x) => x.ticker === ticker);
+              const w = radarState.watchlist.find((x) => normalizeTicker(x.ticker) === normalizeTicker(ticker));
               if (!w) return;
               w.observed_at = card.querySelector(".rd-obs")?.value || "";
               const r = card.querySelector(".rd-atr-r")?.value;
@@ -1587,7 +1692,7 @@
             else {
               storage.saveSnapshot(radarState, "pre_import", "radar JSON import");
               const mergedState = RadarCoreMod.deepClone(imp.state);
-              mergedState.watchlist = mergeImportedWatchlist(radarState.watchlist, mergedState.watchlist);
+              mergedState.watchlist = mergeImportedWatchlist(radarState.watchlist, mergedState.watchlist, pendingDraft.removes);
               radarState = mergedState;
               if (imp.snapshots) storage.restoreSnapshots(imp.snapshots);
               storage.saveState(radarState);
@@ -1623,7 +1728,7 @@
         }
       }
 
-      return { createRadarUI, FALLBACK_GLOSSARY_SECTIONS, FALLBACK_CATALOG_SYMBOLS };
+      return { createRadarUI, FALLBACK_GLOSSARY_SECTIONS };
     })();
 
     // =========================================================================
@@ -1633,18 +1738,19 @@
       return {
         schema_version: "1.0.0",
         mode: "radar_alert_only",
-        meta: { as_of_date: "2026-12-29", source: "seed_fallback", updated_at: "2026-12-29T00:00:00+09:00" },
+        meta: { as_of_date: "2026-12-30", source: "seed_fallback", updated_at: "2026-12-30T00:00:00+09:00" },
         thresholds: { atr_high_ratio: 1.5, atr_elevated_ratio: 1.2, stale_days_warn: 1 },
         watchlist: [
-          { ticker: "200A", name: "日経平均高配当株50指数連動型等", role: "defensive", leverage_type: "spot_1x", group: "core_etf", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
-          { ticker: "2644", name: "Global X 日本株式 高配当 ETF", role: "defensive", leverage_type: "spot_1x", group: "core_etf", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
-          { ticker: "1540", name: "純金上場信託", role: "hedge_commodity", leverage_type: "spot_1x", group: "hedge_macro", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
-          { ticker: "1357", name: "日経ダブルインバース", role: "index_bear", leverage_type: "inverse_2x", group: "leverage_hedge", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.5, flow_flags: [] },
-          { ticker: "1615", name: "NEXT FUNDS東証銀行業株価指数連動型上場投信", role: "sector_cycle", leverage_type: "spot_1x", group: "sector_watch", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
-          { ticker: "2243", name: "Global X 日経225 カバード・コール", role: "defensive", leverage_type: "spot_1x", group: "core_etf", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
-          { ticker: "1570", name: "日経平均レバレッジ", role: "index_bull", leverage_type: "leveraged_2x", group: "leverage_hedge", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.5, flow_flags: [] },
-          { ticker: "1489", name: "NEXT FUNDS 日経平均高配当株50", role: "defensive", leverage_type: "spot_1x", group: "core_etf", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
-          { ticker: "1343", name: "NEXT FUNDS 東証REIT指数", role: "real_estate", leverage_type: "spot_1x", group: "real_estate", observed_at: "2026-12-29", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+          { ticker: "200A", name: "日経平均高配当株50指数連動型等", role: "defensive", leverage_type: "spot_1x", group: "core_etf", observed_at: "2026-12-30", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+          { ticker: "2644", name: "グローバルＸ 半導体関連-日本株式 ETF", role: "defensive", leverage_type: "spot_1x", group: "core_etf", observed_at: "2026-12-30", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+          { ticker: "1540", name: "純金上場信託", role: "hedge_commodity", leverage_type: "spot_1x", group: "hedge_macro", observed_at: "2026-12-30", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+          { ticker: "1357", name: "日経ダブルインバース", role: "index_bear", leverage_type: "inverse_2x", group: "leverage_hedge", observed_at: "2026-12-30", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.5, flow_flags: [] },
+          { ticker: "1615", name: "NEXT FUNDS東証銀行業株価指数連動型上場投信", role: "sector_cycle", leverage_type: "spot_1x", group: "sector_watch", observed_at: "2026-12-30", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+          { ticker: "2243", name: "グローバルＸ 半導体 ETF", role: "defensive", leverage_type: "spot_1x", group: "core_etf", observed_at: "2026-12-30", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+          { ticker: "1570", name: "日経平均レバレッジ", role: "index_bull", leverage_type: "leveraged_2x", group: "leverage_hedge", observed_at: "2026-12-30", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.5, flow_flags: [] },
+          { ticker: "1489", name: "NEXT FUNDS 日経平均高配当株50", role: "defensive", leverage_type: "spot_1x", group: "core_etf", observed_at: "2026-12-30", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+          { ticker: "1343", name: "NEXT FUNDS 東証REIT指数", role: "real_estate", leverage_type: "spot_1x", group: "real_estate", observed_at: "2026-12-30", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 1.0, flow_flags: [] },
+          { ticker: "1306", name: "NEXT FUNDS TOPIX連動型上場投信", role: "index_bull", leverage_type: "spot_1x", group: "core_etf", observed_at: "2026-12-30", atr_recent: 1.0, atr_20d: 1.0, nav_gap_pct: null, nav_gap_threshold_pct: 0.8, flow_flags: [] },
         ],
         evaluations: [],
       };
@@ -1693,10 +1799,9 @@
       let initialRadarState = baseLocalState;
       let bootSourceInfo = { type: "warn", msg: "静的JSON未取得のためローカル／シード状態で起動しました", shouldFallbackGas: true };
 
-      const [staticImp, glossaryRes, catalogRes] = await Promise.all([
+      const [staticImp, glossaryRes] = await Promise.all([
         tryFetchStaticJson("./data/radar_state.json"),
         tryFetchJson("./data/glossary_v1.json", 4000),
-        tryFetchJson("./data/symbol_catalog_v1.json", 4000),
       ]);
 
       if (staticImp.ok && staticImp.state) {
@@ -1706,6 +1811,11 @@
             (loadedLocal.state.watchlist || [])
               .filter((w) => w?.ticker)
               .map((w) => [String(w.ticker).trim().toUpperCase(), w])
+          );
+          const staticTickers = new Set(
+            (staticImp.state.watchlist || [])
+              .filter((w) => w?.ticker)
+              .map((w) => String(w.ticker).trim().toUpperCase())
           );
           merged.watchlist = RadarCoreMod.deepClone(staticImp.state.watchlist).map((inc) => {
             const ticker = String(inc.ticker || "").trim().toUpperCase();
@@ -1732,8 +1842,8 @@
           });
           for (const prev of loadedLocal.state.watchlist || []) {
             const ticker = String(prev.ticker || "").trim().toUpperCase();
-            if (ticker && !merged.watchlist.some((w) => String(w.ticker || "").trim().toUpperCase() === ticker)) {
-              merged.watchlist.push({ ...prev, ticker, source_status: prev.source_status || "pending_sync" });
+            if (ticker && !staticTickers.has(ticker) && prev.source_status === "pending_sync") {
+              merged.watchlist.push({ ...prev, ticker, source_status: "pending_sync" });
             }
           }
         }
@@ -1752,17 +1862,12 @@
         ? glossaryRes.data.sections
         : RadarUIMod.FALLBACK_GLOSSARY_SECTIONS;
 
-      const catalogSymbols = catalogRes.ok && Array.isArray(catalogRes.data?.symbols) && catalogRes.data.symbols.length
-        ? catalogRes.data.symbols
-        : RadarUIMod.FALLBACK_CATALOG_SYMBOLS;
-
       const initialCalendarState = storage.loadCalendarRef() || createFallbackCalendarState();
       RadarUIMod.createRadarUI(appEl, {
         storage,
         initialRadarState,
         initialCalendarState,
         initialGlossarySections: glossarySections,
-        initialCatalogSymbols: catalogSymbols,
         bootSourceInfo,
       });
     }
