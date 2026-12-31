@@ -1,53 +1,151 @@
 {
-  "schema_version": "1.0.0",
+  "schema_version": "2.0.0",
+  "updated_at": "2026-12-31",
   "sections": [
     {
-      "id": "stance",
-      "title": "1. 判定ランク・集計（A / B / C / すべて表示）",
-      "summary": "銘柄ごとの監視優先度と、画面上部の件数カードの見方です。",
+      "id": "stance_and_cap",
+      "title": "1. 判定ランク（A / B / C）とレジーム上限キャップ",
+      "summary": "環境適合度・ボラティリティ・NAV乖離・需給歪み・カレンダー警戒を統合した事前分類ランクです。注文やチャート確認は証券アプリ側で行い、本画面は監視優先度と抑制条件の切り分けを担います[span_2](start_span)[span_2](end_span)。",
       "items": [
         {
-          "term": "A: 監視優先",
+          "term": "A判定（環境適合・監視優先）",
           "badge": "A",
-          "lead": "環境適合・需給バランス良好の優先監視枠",
-          "body": "地合い、需給歪み、ボラティリティ、データ鮮度のいずれも許容範囲内にある状態です。エントリー候補や優先チェック対象として扱います。",
-          "tip": "理由欄に「A判定：環境適合・監視優先」とあるか確認し、実際の注文は証券アプリ側の板・チャートの最終確認後に行います。"
+          "lead": "警戒衝突や乖離超過がなく、通常監視の優先枠に入る状態[span_3](start_span)[span_3](end_span)。",
+          "body": "ATR比・NAV乖離・需給歪みスコア（flow_flags）がいずれも抑制基準に達しておらず、営業日鮮度も許容内のときに付与されます。ただし inverse_2x はA上限がBへ制限され、HighVol_Stress 有効時はA→Bへキャップされます[span_4](start_span)[span_4](end_span)。",
+          "tip": "A判定でもカレンダーが WARN/ALERT なら指標発表前後の値幅拡大を前提にサイズ感を抑えて確認します[span_5](start_span)[span_5](end_span)。"
         },
         {
-          "term": "B: ヘッジ/代替",
+          "term": "B判定（ヘッジ・代替監視 / 上限制限）",
           "badge": "B",
-          "lead": "防御・代替監視、または上限キャップ適用後の枠",
-          "body": "指数側の警戒帯（WARN/ALERT）で分散・防御を意識する枠、または逆2倍の上限ガードや高ボラ時キャップによってAから抑えられた枠です。",
-          "tip": "新規の攻めよりも、既存ポジションのヘッジやサイズを抑えた代替監視として扱うのが基本です。"
+          "lead": "指数系WARN/ALERT帯の防御・代替枠、またはA判定からキャップされた枠[span_6](start_span)[span_6](end_span)。",
+          "body": "hedge_commodity / defensive / real_estate 枠で指数側にWARN/ALERTがあり乖離超過がない場合や、inverse_2x の上限制限、HighVol_Stress 時のA→Bキャップ適用時に立ちます。リスクオフ時の逃避先や代替候補として見ます[span_7](start_span)[span_7](end_span)。",
+          "tip": "B判定は「買い推奨」ではなく「地合い悪化時の受け皿・代替監視」。逆相関ヘッジ枠は符号を反転して解釈します[span_8](start_span)[span_8](end_span)。"
         },
         {
-          "term": "C: 見送り/縮小",
+          "term": "C判定（見送り・縮小寄り / 保守側）",
           "badge": "C",
-          "lead": "乖離超過・ボラ過熱・鮮度切れ・警戒衝突による保守側",
-          "body": "需給イベントの重なり、ATRの急拡大、観測日の古さ、NAV乖離の閾値超過、あるいは警戒衝突などにより、新規見送りやポジション縮小・撤退寄りに分類された状態です。",
-          "tip": "まずは「数値の異常（乖離・ATR）」なのか「未更新（鮮度警告）」なのかを切り分けてから判断します。"
+          "lead": "警戒ウィンドウ衝突、NAV乖離超過、ATR過熱、需給歪み2/3以上、または鮮度切れ[span_9](start_span)[span_9](end_span)。",
+          "body": "ALERTウィンドウと乖離/ATR超過の衝突、ALERT帯×LOW_CONFIDENCE、レバレッジ系での乖離×高ATR重なり、flow_distortion_score >= 2、ATR比 >= 1.5x（既定）、または staleFlag 該当時にCへ落ちます。新規追随は控え、既存玉の縮小や様子見を優先します[span_10](start_span)[span_10](end_span)。",
+          "tip": "C判定が複数銘柄で同時多発しているときは、個別銘柄の工夫より市場全体のイベント・ボラ低下を待つ方が安全です[span_11](start_span)[span_11](end_span)。"
+        },
+        {
+          "term": "高ボラ時A→Bキャップ（HighVol_Stress / regime_cap_enabled）",
+          "badge": "B",
+          "lead": "ストレス相場レジーム時にA判定をBへ引き下げ、過信を防ぐ安全弁[span_12](start_span)[span_12](end_span)。",
+          "body": "radar_state.json の meta.regime が HighVol_Stress で、かつキャップ設定が有効な場合にA判定をBへ制限します（regime_cap_applied、集計上は regime_capped に計上）。ローカルのチェックボックスで切替可能です[span_13](start_span)[span_13](end_span)。",
+          "tip": "急落・急騰の初動でA判定が量産されるのを防ぐため、基本はONのまま運用し、検証時のみOFFにします[span_14](start_span)[span_14](end_span)。"
         }
       ]
     },
     {
-      "id": "controls",
-      "title": "2. 画面上部のコントロール・相場状況",
-      "summary": "基準日・表示フィルタ・キャップ設定・週次コンテキストの定義です。",
+      "id": "atr_and_flow_score",
+      "title": "2. ATR指標と需給歪みスコア（詳細解説）",
+      "summary": "値幅の荒さ（ATR）と制度・需給イベントの重なり（flow_flags）を分けて評価し、ダマシや逆行事故を抑えるためのコア解説です[span_15](start_span)[span_15](end_span)。",
       "items": [
         {
-          "term": "基準日（as_of_date）",
-          "lead": "カレンダー結合と「観測日からの経過営業日数」の起点",
-          "body": "イベントウィンドウの判定や、各銘柄の観測日が何営業日古いかを計算する基準日です。"
+          "term": "ATR直近 / ATR 20日（値幅の基準と現在地）",
+          "badge": "note",
+          "lead": "短期の変動幅（atr_recent）と20日基準の平常値幅（atr_20d）[span_16](start_span)[span_16](end_span)。",
+          "body": "両者の比率から ATR比を算出します。atr_recent だけが高くても atr_20d 自体が膨らんでいる局面では比率が伸びにくく、逆に平常ボラが低い時期の急変動は比率が跳ねやすくなります。手入力または更新データで空欄・0以下になると欠損扱いになります[span_17](start_span)[span_17](end_span)。",
+          "tip": "ストップ幅や指値余裕を考える際は、ATR比だけでなく「ATR直近の絶対値」が自分の許容損失に収まるかも併せて見ます[span_18](start_span)[span_18](end_span)。"
         },
         {
-          "term": "LOW_CONFIDENCE / NAV未取得",
-          "lead": "ATR欠損を主とし、NAV未取得は別表示（ALERT帯のみ警戒）",
-          "body": "ATR比が欠損している場合はLOW_CONFIDENCEとして扱います。NAV乖離が未取得でも平時は別表示に分離し、ALERT帯と重なったときのみ警戒対象に含めます。"
+          "term": "ATR比（atr_recent / atr_20d）と閾値（1.2x / 1.5x）",
+          "badge": "note",
+          "lead": "ボラティリティ拡大度を測る倍率。既定で 1.2x 注意・1.5x 保守寄り[span_19](start_span)[span_19](end_span)。",
+          "body": "小数第2位まで丸めて評価します。atr_elevated_ratio（既定1.2）以上で「ボラ拡大」の注意喚起が入り、atr_high_ratio（既定1.5）以上でC判定寄りの保守判定へ傾きます。特にレバレッジ系（leveraged_2x / inverse_2x）で高ATRとNAV乖離が重なるとC判定の強いトリガーになります[span_20](start_span)[span_20](end_span)。",
+          "tip": "分割・配当落ち・連休明け初日はATRが跳ねやすいため、1.5x超えをそのまま「トレンド発生＝即エントリー」と読まないのが安全です[span_21](start_span)[span_21](end_span)。"
         },
         {
-          "term": "高ボラ時A→Bキャップ",
-          "lead": "HighVol_Stress 時に A 判定を B へ抑える安全装置（ON/OFF）",
-          "body": "相場が荒れている（HighVol_Stress）ときに、A判定をBへ制限して監視過多や過大なリスクテイクを抑えるトグルです。"
+          "term": "ATR比欠損（atr_missing → LOW_CONF）",
+          "badge": "C",
+          "lead": "ATR比が算出できないとき、信頼度低下（LOW_CONFIDENCE）へ倒す安全ガード[span_22](start_span)[span_22](end_span)。",
+          "body": "新規追加直後の銘柄や入力抜けで atr_recent / atr_20d が欠損すると、ボラ過熱を検知できないため low_confidence が true になります。カレンダーが ALERT 帯と重なる場合はC判定へ引き下げられます[span_23](start_span)[span_23](end_span)。",
+          "tip": "まずは観測日と ATR直近・ATR 20日の両方が入っているかを確認し、欠損のまま乖離率だけで判断しないようにします[span_24](start_span)[span_24](end_span)。"
+        },
+        {
+          "term": "需給歪みスコア（flow_distortion_score: 0/3〜3/3）",
+          "badge": "note",
+          "lead": "4つの需給イベントフラグの点灯数を 0〜3 に丸めた歪み度合い[span_25](start_span)[span_25](end_span)。",
+          "body": "dividend_ex（権利落ち）、rebalance（リバランス）、rollover（限月交代）、closing_flow（引け需給）の該当数を数え、最大3（Math.min(3, count)）で評価します。スコアが 2/3 以上になると「需給歪み/ボラ過熱/鮮度切れのため保守側」としてC判定へ傾きやすくなります[span_26](start_span)[span_26](end_span)。",
+          "tip": "4フラグあってもスコア上限は3/3です。1/3でも重要イベント（権利落ち・限月交代）に該当する場合は、価格や乖離の理由を必ず疑います[span_27](start_span)[span_27](end_span)。"
+        },
+        {
+          "term": "個別フラグの意味（dividend_ex / rebalance / rollover / closing_flow）",
+          "badge": "note",
+          "lead": "値動きやNAV乖離を「地合い以外の理由」で歪ませる4つの要因[span_28](start_span)[span_28](end_span)。",
+          "body": "dividend_ex は分配・配当落ちによる見かけ上の下落や乖離、rebalance は指数入替・リバランスに伴う売買偏り、rollover は先物・限月交代時の価格/スプレッド変化、closing_flow は引け際（クロージング・オークション）の需給インパクトを指します[span_29](start_span)[span_29](end_span)。",
+          "tip": "前日終値ベースや引け成行の歪みが疑われる日は、翌営業日の寄り付き・板の落ち着きを見てから再評価します[span_30](start_span)[span_30](end_span)。"
+        }
+      ]
+    },
+    {
+      "id": "nav_badges_and_unit",
+      "title": "3. NAVステータスバッジ・口数換算・取得ソース",
+      "summary": "nav_snapshots.json（schema 1.1.0）から radar_state.json へ渡るNAVの鮮度・信頼性・換算単位を示します[span_31](start_span)[span_31](end_span)。",
+      "items": [
+        {
+          "term": "NAV OK",
+          "badge": "A",
+          "lead": "許容日数内の最新NAVが取得でき、乖離評価の前提が揃っている状態[span_32](start_span)[span_32](end_span)。",
+          "body": "基準日（as_of）と評価日・カレンダーのズレが許容範囲内で、per_1_unit 換算済みのNAV値と乖離率（%）が整合している状態です[span_33](start_span)[span_33](end_span)。",
+          "tip": "乖離率の絶対値が nav_gap_threshold_pct（既定 0.8%〜1.5%）を超えていないかもあわせて確認します[span_34](start_span)[span_34](end_span)。"
+        },
+        {
+          "term": "STALE NAV(Nd)",
+          "badge": "B",
+          "lead": "NAVの基準日が古くなっており、参考値としての鮮度が低下している状態[span_35](start_span)[span_35](end_span)。",
+          "body": "default_max_age_days（既定3日）や営業日カレンダー差を超過した場合に表示されます。年末年始・連休・引け後反映待ちでは複数銘柄が一斉に STALE NAV になり得ます[span_36](start_span)[span_36](end_span)。",
+          "tip": "市場休場による自然なズレか、取得ジョブの失敗による滞留かを Actions の update-snapshots ログで切り分けます[span_37](start_span)[span_37](end_span)。"
+        },
+        {
+          "term": "NAV未取得 / 対象外（個別株・非ETF）",
+          "badge": "note",
+          "lead": "NAVスナップショット未紐付け、またはNAV概念がない銘柄で空欄・'-'になる状態[span_38](start_span)[span_38](end_span)。",
+          "body": "toushin-lib CSV と MUFG 金系（1540〜1543）はETF向けのため、7203 トヨタ自動車のような個別株はNAV欄が空白（missing）になります。パイプライン故障と即断せず、ATR・判定・イベントフラグで読みます[span_39](start_span)[span_39](end_span)。",
+          "tip": "nav_counts の missing 件数を見るときは、個別株や新規追加直後の pending_sync 銘柄が含まれる前提で差し引いて見ます[span_40](start_span)[span_40](end_span)。"
+        },
+        {
+          "term": "PREV温存 / NAV手入力 / NAVのみ / NAV ERR",
+          "badge": "C",
+          "lead": "フォールバック・手動上書き・終値欠損・取得エラーを示す状態表示[span_41](start_span)[span_41](end_span)。",
+          "body": "PREV温存（fallback_prev）は前回値維持、NAV手入力（manual）は画面入力による上書き、NAVのみ（nav_only_no_close）は終値未照合、NAV ERR（error）は取得/検証失敗を示します。手動上書き中は次回OK反映まで保持されます[span_42](start_span)[span_42](end_span)。",
+          "tip": "NAV ERR が続く場合は、対象コードのCSV仕様変更やスクレイピング先HTML構造の変化を疑います[span_43](start_span)[span_43](end_span)。"
+        },
+        {
+          "term": "unit / per_1_unit（口数換算・1口基準）",
+          "badge": "note",
+          "lead": "投信ライブラリCSVの基準価額を口数（unit）で割り、市場価格と比較可能な1口あたりへ揃える基準[span_44](start_span)[span_44](end_span)。",
+          "body": "ETF_MASTER の unit（例: 100）で割った値を nav_value に格納し、per_1_unit: true を付与します。市場価格とNAVが桁違いにズレる場合は unit 設定ミスや分割・併合の影響を疑います[span_45](start_span)[span_45](end_span)。",
+          "tip": "新規ETFを追加した直後は、必ずログの nav_value と画面上の乖離率（%）が常識的な範囲か目視確認します[span_46](start_span)[span_46](end_span)。"
+        },
+        {
+          "term": "toushin_csv / mufg_gold（二系統の取得経路）",
+          "badge": "note",
+          "lead": "通常ETFは投信ライブラリCSV、1540〜1543はMUFG一覧表の二重検証で更新する設計[span_47](start_span)[span_47](end_span)。",
+          "body": "update_nav_snapshots_from_toushin.py が非破壊マージで既存 entries を守りつつCSVを更新し、fetch_etf_nav.py が金系4銘柄の乖離率・市場価格を突合します。0件や検証不一致時は既存スナップショットを温存します[span_48](start_span)[span_48](end_span)。",
+          "tip": "スキーマ保護のため、nav_snapshots.json は schema_version 1.1.0 と policy を維持したまま直列更新します[span_49](start_span)[span_49](end_span)。"
+        }
+      ]
+    },
+    {
+      "id": "operations_and_sync",
+      "title": "4. ドラフト同期・世代退避・GitHub Actions 連鎖",
+      "summary": "画面操作とリポジトリ正本（config/radar_symbols.json / data/nav_snapshots.json / data/radar_state.json）の整合を守る運用ルールです[span_50](start_span)[span_50](end_span)。",
+      "items": [
+        {
+          "term": "除外（非表示） / 正本削除 / ドラフト反映",
+          "badge": "note",
+          "lead": "一時的な画面非表示と、config/radar_symbols.json からの恒久除外を分ける操作[span_51](start_span)[span_51](end_span)。",
+          "body": "「除外」はローカルの disabled フラグで非表示にするだけですが、「正本削除」はドラフトに積んでPATコミット時に正本から外します。追加・削除ともまずローカル反映や差分JSON生成で影響を確認できます[span_52](start_span)[span_52](end_span)。",
+          "tip": "誤操作に備え、重要変更の前には世代スナップショット（localStorage 退避）や JSON出力を残します[span_53](start_span)[span_53](end_span)。"
+        },
+        {
+          "term": "concurrency / workflow_run / rebase 連鎖",
+          "badge": "note",
+          "lead": "スナップショット更新 → 状態生成 → Pages反映を競合なく流す自動運用機構[span_54](start_span)[span_54](end_span)。",
+          "body": "同一 concurrency グループ（etf-radar-data-lane）で直列化し、update-snapshots 完了後に workflow_run で build-radar-state が連鎖します。push 前の fetch + rebase により別ジョブのコミット上書きを防ぎます[span_55](start_span)[span_55](end_span)。",
+          "tip": "画面が古いときは、Actions の成功順と Pages デプロイ完了、およびブラウザキャッシュ（no-store）を順に確認します[span_56](start_span)[span_56](end_span)。"
         }
       ]
     }
