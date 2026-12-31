@@ -1,9 +1,6 @@
 {
-  "schema_version": "1.1.0",
-  "policy": {
-    "default_max_age_days": 3,
-    "require_per_1_unit": true
-  },
+  "schema_version": "1.0.0",
+  "updated_at": "2026-12-31T17:50:30.372960+09:00",
   "entries": {
     "1489": {
       "nav_value": 3619.05,
@@ -40,7 +37,15 @@
       "max_age_days": 3,
       "updated_at": "2026-12-31T14:33:26+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
+    },
+    "1540": {
+      "code": "1540",
+      "as_of": "2026-12-28",
+      "nav": 17404.36,
+      "market_price": 17340.0,
+      "nav_gap_pct": -0.37,
+      "source": "mufg_gold",
+      "name": "純金上場信託（現物国内保管型）"
     }
-  },
-  "updated_at": "2026-12-31T14:33:26+09:00"
+  }
 }
