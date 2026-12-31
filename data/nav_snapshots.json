@@ -4,7 +4,7 @@
     "default_max_age_days": 3,
     "require_per_1_unit": true
   },
-  "updated_at": "2026-12-31T18:23:10+09:00",
+  "updated_at": "2026-12-31T18:47:52+09:00",
   "entries": {
     "1489": {
       "nav_value": 3619.05,
@@ -12,8 +12,10 @@
       "source_type": "toushin_csv",
       "unit_basis": "per_1_unit",
       "max_age_days": 3,
-      "updated_at": "2026-12-31T18:23:07+09:00",
-      "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
+      "updated_at": "2026-12-31T18:47:49+09:00",
+      "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100",
+      "code": "1489",
+      "per_1_unit": true
     },
     "1615": {
       "nav_value": 660.26,
@@ -21,8 +23,10 @@
       "source_type": "toushin_csv",
       "unit_basis": "per_1_unit",
       "max_age_days": 3,
-      "updated_at": "2026-12-31T18:23:09+09:00",
-      "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
+      "updated_at": "2026-12-31T18:47:51+09:00",
+      "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100",
+      "code": "1615",
+      "per_1_unit": true
     },
     "1306": {
       "nav_value": 419.29,
@@ -30,8 +34,10 @@
       "source_type": "toushin_csv",
       "unit_basis": "per_1_unit",
       "max_age_days": 3,
-      "updated_at": "2026-12-31T18:23:05+09:00",
-      "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
+      "updated_at": "2026-12-31T18:47:48+09:00",
+      "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100",
+      "code": "1306",
+      "per_1_unit": true
     },
     "200A": {
       "nav_value": 3114.16,
@@ -39,8 +45,10 @@
       "source_type": "toushin_csv",
       "unit_basis": "per_1_unit",
       "max_age_days": 3,
-      "updated_at": "2026-12-31T18:23:10+09:00",
-      "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
+      "updated_at": "2026-12-31T18:47:52+09:00",
+      "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100",
+      "code": "200A",
+      "per_1_unit": true
     },
     "1540": {
       "code": "1540",
