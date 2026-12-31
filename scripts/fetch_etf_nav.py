@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch 1540 ETF NAV snapshot from MUFG Gold into data/nav_snapshots.json."""
+"""Fetch 1540-1543 ETF NAV snapshots from MUFG Gold into data/nav_snapshots.json."""
 
 from __future__ import annotations
 
@@ -23,17 +23,17 @@ HEADERS = {
     )
 }
 MAX_ABS_GAP_PCT = 15.0
+MAX_GAP_DIFF_PCT = 0.05
 DEFAULT_POLICY: dict[str, Any] = {
     "default_max_age_days": 3,
     "require_per_1_unit": True,
 }
 
 TARGET_ETFS: list[dict[str, str]] = [
-    {
-        "code": "1540",
-        "name": "純金上場信託（現物国内保管型）",
-        "source": "mufg_gold",
-    },
+    {"code": "1540", "name": "純金上場信託（現物国内保管型）", "source": "mufg_gold"},
+    {"code": "1541", "name": "純プラチナ上場信託（現物国内保管型）", "source": "mufg_gold"},
+    {"code": "1542", "name": "純銀上場信託（現物国内保管型）", "source": "mufg_gold"},
+    {"code": "1543", "name": "純パラジウム上場信託（現物国内保管型）", "source": "mufg_gold"},
 ]
 
 
@@ -84,10 +84,9 @@ def _load_snapshot_doc(path: Path) -> dict[str, Any]:
     }
 
 
-def fetch_from_mufg_gold(code: str) -> dict[str, Any] | None:
-    """三菱UFJ信託（金の果実）から二重検証付きで1540を取得する。"""
-    host = "https://kikinzoku.tr.mufg.jp"
-    url = f"{host}/ja/index.html"
+def _parse_mufg_gold_page() -> tuple[str | None, dict[str, dict[str, Any]]]:
+    """三菱UFJ信託（金の果実）一覧から 1540〜1543 を一括抽出し、二重検証した辞書を返す。"""
+    url = "https://kikinzoku.tr.mufg.jp/ja/index.html"
     res = requests.get(url, headers=HEADERS, timeout=15)
     res.raise_for_status()
     res.encoding = res.apparent_encoding
@@ -101,9 +100,13 @@ def fetch_from_mufg_gold(code: str) -> dict[str, Any] | None:
         else None
     )
 
+    wanted_codes = {item["code"].upper() for item in TARGET_ETFS}
+    parsed: dict[str, dict[str, Any]] = {}
+
     for tr in soup.find_all("tr"):
-        cells = [c.get_text(strip=True) for c in tr.find_all(["td", "th"])]
-        if not (cells and any(code == c for c in cells)):
+        cells = [c.get_text(" ", strip=True) for c in tr.find_all(["td", "th"])]
+        matched_code = next((c.strip().upper() for c in cells if c.strip().upper() in wanted_codes), None)
+        if not matched_code:
             continue
 
         official_gap: float | None = None
@@ -114,39 +117,50 @@ def fetch_from_mufg_gold(code: str) -> dict[str, Any] | None:
                 official_gap = float(m_pct.group(1))
                 break
 
+        # 1口あたりグラム数表記（例: 1口=0.93g）を除外し、価格候補を抽出
         prices: list[float] = []
         for c in cells:
-            if c == code or c.startswith(("+", "-", "＋", "－", "▲")) or "%" in c:
+            compact = c.replace(" ", "")
+            if compact.upper() == matched_code:
                 continue
-            clean_num = c.replace(",", "").replace("円", "")
+            if "1口=" in compact or "g)" in compact or "%" in compact:
+                continue
+            if compact.startswith(("+", "-", "＋", "－", "▲")):
+                continue
+            clean_num = compact.replace(",", "").replace("円", "")
             if re.match(r"^\d+(?:\.\d+)?$", clean_num):
                 val = float(clean_num)
-                if val > 3000:
+                if val > 0:
                     prices.append(val)
 
-        if len(prices) >= 2 and official_gap is not None and as_of is not None:
-            market_p, nav_p = prices[0], prices[1]
-            if nav_p <= 0:
-                continue
-            calc_gap = round((market_p - nav_p) / nav_p * 100, 2)
-            if abs(calc_gap - official_gap) <= 0.05 and abs(official_gap) <= MAX_ABS_GAP_PCT:
-                return {
-                    "code": code,
-                    "as_of": as_of,
-                    "nav": nav_p,
-                    "nav_value": nav_p,
-                    "market_price": market_p,
-                    "nav_gap_pct": official_gap,
-                    "source": "mufg_gold",
-                    "per_1_unit": True,
-                }
+        if len(prices) < 2 or official_gap is None or as_of is None:
+            print(f"[{matched_code}] 要素不足のためスキップ: prices={prices}, gap={official_gap}, as_of={as_of}")
+            continue
+
+        market_p, nav_p = prices[0], prices[1]
+        if nav_p <= 0:
+            print(f"[{matched_code}] NAV不正のためスキップ: nav={nav_p}")
+            continue
+
+        calc_gap = round((market_p - nav_p) / nav_p * 100, 2)
+        if abs(calc_gap - official_gap) <= MAX_GAP_DIFF_PCT and abs(official_gap) <= MAX_ABS_GAP_PCT:
+            parsed[matched_code] = {
+                "code": matched_code,
+                "as_of": as_of,
+                "nav": nav_p,
+                "nav_value": nav_p,
+                "market_price": market_p,
+                "nav_gap_pct": official_gap,
+                "source": "mufg_gold",
+                "per_1_unit": True,
+            }
+        else:
             print(
-                f"[{code}] 二重検証不一致のため破棄: "
+                f"[{matched_code}] 二重検証不一致のため破棄: "
                 f"calc={calc_gap}%, official={official_gap}%, prices={prices}"
             )
-            return None
 
-    return None
+    return as_of, parsed
 
 
 def main() -> None:
@@ -154,23 +168,26 @@ def main() -> None:
     entries: dict[str, dict[str, Any]] = doc["entries"]
     updated_count = 0
 
+    try:
+        _, parsed_map = _parse_mufg_gold_page()
+    except Exception as err:
+        print(f"[mufg_gold] 一括取得エラー（既存温存）: {err}")
+        return
+
     for item in TARGET_ETFS:
         code = item["code"].upper()
-        try:
-            rec = fetch_from_mufg_gold(code)
-            if rec:
-                prev = entries.get(code) or {}
-                merged = {**prev, **rec, "name": item["name"]}
-                if "max_age_days" not in merged:
-                    merged["max_age_days"] = doc["policy"].get("default_max_age_days", 3)
-                merged["updated_at"] = dt.datetime.now(JST).isoformat()
-                entries[code] = merged
-                updated_count += 1
-                print(f"[{code}] 更新成功: {rec}")
-            else:
-                print(f"[{code}] 取得失敗・異常値のため既存データを温存")
-        except Exception as err:
-            print(f"[{code}] 通信エラー（既存温存）: {err}")
+        rec = parsed_map.get(code)
+        if rec:
+            prev = entries.get(code) or {}
+            merged = {**prev, **rec, "name": item["name"]}
+            if "max_age_days" not in merged:
+                merged["max_age_days"] = doc["policy"].get("default_max_age_days", 3)
+            merged["updated_at"] = dt.datetime.now(JST).isoformat()
+            entries[code] = merged
+            updated_count += 1
+            print(f"[{code}] 更新成功: {rec}")
+        else:
+            print(f"[{code}] 未取得・異常値のため既存データを温存")
 
     if updated_count == 0:
         print("有効な更新データが0件のため、既存ファイルを変更せず終了します。")
