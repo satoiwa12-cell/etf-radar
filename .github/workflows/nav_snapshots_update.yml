@@ -20,15 +20,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      - name: Install dependencies for MUFG Gold scraper
+        run: python3 -m pip install --upgrade pip && pip install requests beautifulsoup4
+
       - name: Fetch toushin-lib CSV into data/nav_snapshots.json
         run: python3 scripts/update_nav_snapshots_from_toushin.py
+
+      - name: Fetch MUFG Gold (1540-1543) into data/nav_snapshots.json
+        run: python3 scripts/fetch_etf_nav.py
 
       - name: Verify nav_snapshots.json schema
         run: |
@@ -38,8 +44,11 @@ jobs:
 
           p = Path("data/nav_snapshots.json")
           doc = json.loads(p.read_text(encoding="utf-8"))
-          assert isinstance(doc.get("entries"), dict), "missing entries dict"
-          print(f"Verified nav_snapshots.json: entries={len(doc['entries'])}")
+          assert doc.get("schema_version") == "1.1.0", f"unexpected schema_version: {doc.get('schema_version')}"
+          assert isinstance(doc.get("policy"), dict), "missing policy object"
+          entries = doc.get("entries")
+          assert isinstance(entries, dict) and len(entries) > 0, "missing entries dict"
+          print(f"Verified nav_snapshots.json: schema={doc['schema_version']}, entries={len(entries)}")
           PY
 
       - name: Commit and push if changed
@@ -52,5 +61,7 @@ jobs:
             exit 0
           fi
           git diff --staged --stat
-          git commit -m "chore(radar): update nav_snapshots.json [skip ci]"
-          git push
+          git commit -m "chore(radar): update nav_snapshots.json"
+          git fetch origin main
+          git rebase origin/main
+          git push origin HEAD:main
