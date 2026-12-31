@@ -2,7 +2,14 @@ name: Update ETF Radar State
 
 on:
   schedule:
-    - cron: "15 7 * * 1-5" # 16:15 JST (Mon-Fri)
+    - cron: "30 11 * * 1-5" # UTC 11:30 = JST 20:30 (fallback after snapshot job)
+  workflow_run:
+    workflows:
+      - "Update ETF NAV Snapshots"
+    types:
+      - completed
+    branches:
+      - main
   workflow_dispatch: {}
 
 permissions:
@@ -14,13 +21,17 @@ concurrency:
 
 jobs:
   build-radar-state:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
+          ref: main
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -66,5 +77,7 @@ jobs:
             exit 0
           fi
           git diff --staged --stat
-          git commit -m "chore(radar): update radar_state.json [skip ci]"
-          git push
+          git commit -m "chore(radar): update radar_state.json"
+          git fetch origin main
+          git rebase origin/main
+          git push origin HEAD:main
