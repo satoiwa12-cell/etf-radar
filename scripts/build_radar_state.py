@@ -58,6 +58,15 @@ def _load_prev_watchlist_map(path: Path) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _should_inherit_flow_flags(enabled: bool, prev_row: dict[str, Any]) -> list[str]:
+    if not enabled or not prev_row:
+        return []
+    flags = prev_row.get("flow_flags")
+    if not isinstance(flags, list):
+        return []
+    return [str(f) for f in flags if isinstance(f, str)]
+
+
 def _resolve_calendar_context(today_jst: dt.date) -> dict[str, Any]:
     iso = today_jst.isoformat()
     source = "weekday_fallback"
@@ -181,9 +190,19 @@ def main() -> None:
     nav_feeds_obj = _load_json_if_exists(NAV_FEEDS_PATH, {})
     snapshots_obj = _load_json_if_exists(NAV_SNAPSHOTS_PATH, {"entries": {}})
     snapshot_entries = snapshots_obj.get("entries") if isinstance(snapshots_obj.get("entries"), dict) else {}
+
+    prev_doc = _load_json_if_exists(OUT_PATH, {})
+    prev_meta = prev_doc.get("meta") if isinstance(prev_doc.get("meta"), dict) else {}
+    prev_active_tickers = {
+        str(t).strip().upper()
+        for t in (prev_meta.get("active_tickers") or [])
+        if isinstance(t, str) and t.strip()
+    }
     prev_map = _load_prev_watchlist_map(OUT_PATH)
 
     watchlist: list[dict[str, Any]] = []
+    active_tickers: list[str] = []
+    disabled_count = 0
     nav_counts = {
         "ok": 0,
         "stale_nav": 0,
@@ -200,15 +219,21 @@ def main() -> None:
         if not ticker:
             continue
         enabled = sym.get("enabled", True) is not False
+        if not enabled:
+            disabled_count += 1
         yf_ticker = str(sym.get("yf") or f"{ticker}.T").strip()
-        prev_row = prev_map.get(ticker) or {}
+
+        raw_prev = prev_map.get(ticker) or {}
+        # Once removed from the prior active set and re-added later, avoid inheriting stale metrics/flags.
+        is_readded = bool(prev_active_tickers) and (ticker not in prev_active_tickers)
+        prev_row = {} if is_readded else raw_prev
 
         yf_res = _fetch_yahoo_metrics(yf_ticker) if enabled else {"ok": False, "error": "disabled"}
         last_close = yf_res.get("last_close") if yf_res.get("ok") else None
 
         snap_entry = snapshot_entries.get(ticker) if isinstance(snapshot_entries.get(ticker), dict) else None
         merged_cfg = _merge_nav_source(sym, nav_feeds_obj)
-        if snap_entry:
+        if enabled and snap_entry:
             nav_res = resolve_nav_from_snapshot(
                 merged_cfg,
                 last_close,
@@ -216,8 +241,16 @@ def main() -> None:
                 snap_entry,
                 prev_row,
             )
-        else:
+        elif enabled:
             nav_res = resolve_nav_gap(merged_cfg, last_close, prev_row)
+        else:
+            nav_res = {
+                "nav_value": None,
+                "nav_as_of": None,
+                "nav_gap_pct": None,
+                "nav_source_status": "missing",
+                "nav_stale_days": None,
+            }
 
         status_key = str(nav_res.get("nav_source_status") or "missing")
         nav_counts[status_key] = nav_counts.get(status_key, 0) + 1
@@ -225,28 +258,30 @@ def main() -> None:
         row: dict[str, Any] = {
             "ticker": ticker,
             "yf": yf_ticker,
-            "name": sym.get("name") or prev_row.get("name") or ticker,
-            "role": sym.get("role") or prev_row.get("role") or "sector_cycle",
-            "leverage_type": sym.get("leverage_type") or prev_row.get("leverage_type") or "spot_1x",
-            "group": sym.get("group") or prev_row.get("group") or "core_etf",
-            "priority": sym.get("priority", prev_row.get("priority", 50)),
+            "name": sym.get("name") or raw_prev.get("name") or ticker,
+            "role": sym.get("role") or raw_prev.get("role") or "sector_cycle",
+            "leverage_type": sym.get("leverage_type") or raw_prev.get("leverage_type") or "spot_1x",
+            "group": sym.get("group") or raw_prev.get("group") or "core_etf",
+            "priority": sym.get("priority", raw_prev.get("priority", 50)),
             "disabled": not enabled,
-            "observed_at": yf_res.get("observed_at") or prev_row.get("observed_at") or cal_ctx["as_of_date"],
-            "last_close": last_close if last_close is not None else prev_row.get("last_close"),
-            "atr_recent": yf_res.get("atr_recent") if yf_res.get("ok") else prev_row.get("atr_recent"),
-            "atr_20d": yf_res.get("atr_20d") if yf_res.get("ok") else prev_row.get("atr_20d"),
+            "observed_at": yf_res.get("observed_at") or (prev_row.get("observed_at") if enabled else None) or cal_ctx["as_of_date"],
+            "last_close": last_close if last_close is not None else (prev_row.get("last_close") if enabled else None),
+            "atr_recent": yf_res.get("atr_recent") if yf_res.get("ok") else (prev_row.get("atr_recent") if enabled else None),
+            "atr_20d": yf_res.get("atr_20d") if yf_res.get("ok") else (prev_row.get("atr_20d") if enabled else None),
             "nav_value": nav_res.get("nav_value"),
             "nav_as_of": nav_res.get("nav_as_of"),
             "nav_gap_pct": nav_res.get("nav_gap_pct"),
             "nav_source_status": nav_res.get("nav_source_status"),
             "nav_stale_days": nav_res.get("nav_stale_days"),
-            "nav_gap_threshold_pct": sym.get("nav_gap_threshold_pct", prev_row.get("nav_gap_threshold_pct", 1.0)),
-            "flow_flags": prev_row.get("flow_flags") or [],
-            "source_status": "gh_actions_yahoo_chart" if yf_res.get("ok") else "yahoo_fallback_prev",
+            "nav_gap_threshold_pct": sym.get("nav_gap_threshold_pct", raw_prev.get("nav_gap_threshold_pct", 1.0)),
+            "flow_flags": _should_inherit_flow_flags(enabled, prev_row),
+            "source_status": "disabled" if not enabled else ("gh_actions_yahoo_chart" if yf_res.get("ok") else "yahoo_fallback_prev"),
         }
         if nav_res.get("nav_error"):
             row["nav_error"] = nav_res["nav_error"]
         watchlist.append(row)
+        if enabled:
+            active_tickers.append(ticker)
 
     state = {
         "schema_version": "1.0.0",
@@ -256,6 +291,8 @@ def main() -> None:
             "is_trading_day": cal_ctx["is_trading_day"],
             "calendar_source": cal_ctx["calendar_source"],
             "source": "gh_actions_yahoo_chart",
+            "active_tickers": active_tickers,
+            "disabled_count": disabled_count,
             "nav_counts": nav_counts,
             "updated_at": now_jst.isoformat(),
         },
@@ -270,7 +307,7 @@ def main() -> None:
 
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"Wrote {OUT_PATH} ({len(watchlist)} symbols, nav_counts={nav_counts})")
+    print(f"Wrote {OUT_PATH} ({len(watchlist)} symbols, disabled={disabled_count}, nav_counts={nav_counts})")
 
 
 if __name__ == "__main__":
