@@ -4,7 +4,7 @@
     "default_max_age_days": 3,
     "require_per_1_unit": true
   },
-  "updated_at": "2026-12-31T20:51:11.935242+09:00",
+  "updated_at": "2027-01-01T20:34:40.774358+09:00",
   "entries": {
     "1489": {
       "nav_value": 3619.05,
@@ -12,7 +12,7 @@
       "source_type": "toushin_csv",
       "unit_basis": "per_1_unit",
       "max_age_days": 3,
-      "updated_at": "2026-12-31T20:51:01+09:00",
+      "updated_at": "2027-01-01T20:34:29+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100",
       "code": "1489",
       "per_1_unit": true
@@ -23,7 +23,7 @@
       "source_type": "toushin_csv",
       "unit_basis": "per_1_unit",
       "max_age_days": 3,
-      "updated_at": "2026-12-31T20:51:02+09:00",
+      "updated_at": "2027-01-01T20:34:30+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100",
       "code": "1615",
       "per_1_unit": true
@@ -34,7 +34,7 @@
       "source_type": "toushin_csv",
       "unit_basis": "per_1_unit",
       "max_age_days": 3,
-      "updated_at": "2026-12-31T20:50:59+09:00",
+      "updated_at": "2027-01-01T20:34:27+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100",
       "code": "1306",
       "per_1_unit": true
@@ -45,7 +45,7 @@
       "source_type": "toushin_csv",
       "unit_basis": "per_1_unit",
       "max_age_days": 3,
-      "updated_at": "2026-12-31T20:51:03+09:00",
+      "updated_at": "2027-01-01T20:34:32+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100",
       "code": "200A",
       "per_1_unit": true
@@ -61,7 +61,7 @@
       "nav_value": 17404.36,
       "per_1_unit": true,
       "max_age_days": 3,
-      "updated_at": "2026-12-31T20:51:11.935108+09:00"
+      "updated_at": "2027-01-01T20:34:40.774232+09:00"
     },
     "1541": {
       "code": "1541",
@@ -74,7 +74,7 @@
       "per_1_unit": true,
       "name": "純プラチナ上場信託（現物国内保管型）",
       "max_age_days": 3,
-      "updated_at": "2026-12-31T20:51:11.935156+09:00"
+      "updated_at": "2027-01-01T20:34:40.774280+09:00"
     },
     "1542": {
       "code": "1542",
@@ -87,7 +87,7 @@
       "per_1_unit": true,
       "name": "純銀上場信託（現物国内保管型）",
       "max_age_days": 3,
-      "updated_at": "2026-12-31T20:51:11.935168+09:00"
+      "updated_at": "2027-01-01T20:34:40.774288+09:00"
     },
     "1543": {
       "code": "1543",
@@ -100,7 +100,7 @@
       "per_1_unit": true,
       "name": "純パラジウム上場信託（現物国内保管型）",
       "max_age_days": 3,
-      "updated_at": "2026-12-31T20:51:11.935177+09:00"
+      "updated_at": "2027-01-01T20:34:40.774293+09:00"
     },
     "1357": {
       "code": "1357",
@@ -110,7 +110,7 @@
       "unit_basis": "per_1_unit",
       "per_1_unit": true,
       "max_age_days": 3,
-      "updated_at": "2026-12-31T20:51:07+09:00",
+      "updated_at": "2027-01-01T20:34:36+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
     },
     "1570": {
@@ -121,7 +121,7 @@
       "unit_basis": "per_1_unit",
       "per_1_unit": true,
       "max_age_days": 3,
-      "updated_at": "2026-12-31T20:51:08+09:00",
+      "updated_at": "2027-01-01T20:34:37+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
     },
     "1343": {
@@ -132,7 +132,7 @@
       "unit_basis": "per_1_unit",
       "per_1_unit": true,
       "max_age_days": 3,
-      "updated_at": "2026-12-31T20:51:10+09:00",
+      "updated_at": "2027-01-01T20:34:39+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
     },
     "2644": {
@@ -143,7 +143,7 @@
       "unit_basis": "per_1_unit",
       "per_1_unit": true,
       "max_age_days": 3,
-      "updated_at": "2026-12-31T20:51:04+09:00",
+      "updated_at": "2027-01-01T20:34:33+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
     },
     "2243": {
@@ -154,7 +154,7 @@
       "unit_basis": "per_1_unit",
       "per_1_unit": true,
       "max_age_days": 3,
-      "updated_at": "2026-12-31T20:51:06+09:00",
+      "updated_at": "2027-01-01T20:34:34+09:00",
       "notes": "toushin-lib CSV (cp932, session+referer), divided by unit=100"
     }
   }
